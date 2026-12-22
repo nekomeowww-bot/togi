@@ -376,10 +376,38 @@ pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
         bracket -= 1;
       },
       EOF => return false,
-      T![&&] | T![||] | T![==] | T![!=] | T![===] | T![!==] | T![>=] | T![<=] | T![+]
-      | T![-] | T![*] | T![/] | T![%] | T![**] | T![=] | T![=>] | T![|>] | T![..]
-      | T![..=] | T![.] | T![?] | T![;] | T![let] | T![return] | T![for] | T![while]
-      | T![if] | T![else] | T![match] | T![handle] if bracket == 0 => return false,
+      T![&&]
+      | T![||]
+      | T![==]
+      | T![!=]
+      | T![===]
+      | T![!==]
+      | T![>=]
+      | T![<=]
+      | T![+]
+      | T![-]
+      | T![*]
+      | T![/]
+      | T![%]
+      | T![**]
+      | T![=]
+      | T![=>]
+      | T![|>]
+      | T![..]
+      | T![..=]
+      | T![.]
+      | T![?]
+      | T![;]
+      | T![let]
+      | T![return]
+      | T![for]
+      | T![while]
+      | T![if]
+      | T![else]
+      | T![match]
+      | T![handle]
+        if bracket == 0 =>
+        return false,
       _ => {},
     }
   }

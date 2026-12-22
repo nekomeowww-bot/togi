@@ -80,9 +80,8 @@ pub(super) fn parse_primary(p: &mut TogiParser, min_power: u8) -> ParsedSyntax {
     // somebody else's — in a match-arm guard (`v if v > limit => …`)
     // it opens the arm body, and swallowing it here lost the arrow.
     IDENT if min_power == 0 && p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
-    T![mut] if min_power == 0 && p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] => {
-      parse_arrow_closure_ident(p)
-    },
+    T![mut] if min_power == 0 && p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] =>
+      parse_arrow_closure_ident(p),
     IDENT | T![self] => parse_path(p),
     T!['('] if arrow_parameters_ahead(p) => parse_arrow_closure_parameters(p),
     T!['('] => parse_parenthesized_or_tuple(p),

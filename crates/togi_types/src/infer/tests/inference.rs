@@ -19,8 +19,7 @@ fn generic_call_infers_the_argument_type() {
 fn generic_fn_instantiates_twice_in_one_body() {
   use super::check;
 
-  let diagnostics =
-    check("fn id<T>(x: T) -> T = x\nfn use() -> Int = id(1) + id('a').length\n");
+  let diagnostics = check("fn id<T>(x: T) -> T = x\nfn use() -> Int = id(1) + id('a').length\n");
   assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
