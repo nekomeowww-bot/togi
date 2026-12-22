@@ -160,7 +160,7 @@ impl Checker<'_> {
           ));
           (Type::extern_(), false)
         } else {
-          let result = self.member_result(&object_ty, name);
+          let result = self.member_result(&object_ty, name, IssueAt::Expr(id));
           self.check_no_field(id, &object_ty, name);
           (result, false)
         }
@@ -508,6 +508,15 @@ impl Checker<'_> {
         let array_ty = Type::array(elem.clone());
         let _ = self.bind_var(id, &array_ty);
         elem
+      },
+      // #46: a rigid generic parameter cannot be indexed either.
+      TypeData::Param { name, .. } => {
+        self.issues.push(TypeIssue::new(
+          TYPE_MISMATCH_CODE,
+          format!("cannot index a value of generic type `{name}`"),
+          IssueAt::Expr(index_id),
+        ));
+        Type::extern_()
       },
       // ADR-0004: an undecoded `Unknown` cannot be indexed.
       TypeData::Unknown => {

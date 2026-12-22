@@ -199,7 +199,7 @@ impl Checker<'_> {
         return self.apply_builtin_member(call_id, &fn_ty, arg_refs);
       }
       self.check_no_field(callee, &object_ty, &name);
-      let member_ty = self.member_result(&object_ty, &name);
+      let member_ty = self.member_result(&object_ty, &name, IssueAt::Expr(callee));
       self.expr_types.insert(callee, member_ty.clone());
       return self.apply_function(call_id, callee, &member_ty, arg_refs, None);
     }

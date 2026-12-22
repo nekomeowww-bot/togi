@@ -385,6 +385,35 @@ fn top_level_shadowing_resolves_to_nearest_binding() {
 }
 
 #[test]
+fn generic_parameter_operations_are_checked() {
+  // #46: arithmetic and member access on a rigid generic `T` are
+  // errors — `T` promises nothing (no numeric or member structure),
+  // whatever the instantiation later turns out to be.
+  for source in [
+    "fn bad<T>(x: T) -> Int = x + 1\nconsole.log(bad('s'))\n",
+    "fn bad<T>(x: T) -> Int = x.length\nconsole.log(bad(1))\n",
+    "fn bad<T>(x: T) -> Int = x[0]\n",
+    "fn bad<T>(x: T) -> Int = x.foo()\n",
+    "fn bad<T>(x: T) -> Bool = x < x\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // The generic parameter itself still flows at type `T`.
+  for source in [
+    "fn id<T>(x: T) -> T = x\nlet n: Int = id(1)\n",
+    "fn fst<A, B>(p: (A, B)) -> A = match p { (a, _) => a }\n",
+    "fn bad<T>(x: T) -> Int = 1\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
   // `_.price` lifts at `addTax`, not at the outer `map`: the error
   // must say so and point at the arrow/composition spellings.

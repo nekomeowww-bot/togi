@@ -604,8 +604,20 @@ impl Checker<'_> {
     }
   }
 
-  pub(super) fn member_result(&mut self, object_ty: &Type, name: &str) -> Type {
+  pub(super) fn member_result(&mut self, object_ty: &Type, name: &str, at: IssueAt) -> Type {
     let pruned = self.resolve(object_ty);
+    // #46: a rigid generic parameter has no members — `x.length`
+    // on `T` must not fall through to the `Extern` default below
+    // and then satisfy whatever type the context expects.
+    if let TypeData::Param { name: param, .. } = pruned.data() {
+      let param = param.clone();
+      self.issues.push(TypeIssue::new(
+        super::TYPE_MISMATCH_CODE,
+        format!("cannot use member `{name}` on a value of generic type `{param}`"),
+        at,
+      ));
+      return Type::extern_();
+    }
     match pruned.data() {
       TypeData::Array(_) | TypeData::Str | TypeData::Map(..) | TypeData::Set(_) => {
         let sized = (name == "length"

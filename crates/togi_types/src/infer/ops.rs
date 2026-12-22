@@ -359,6 +359,15 @@ impl Checker<'_> {
       self.mismatch(IssueAt::Expr(right_id), expected, bad);
       return;
     }
+    // #46: ordering a rigid generic parameter is unchecked by the
+    // same-type shortcut below (`T < T` has equal operand types).
+    for side in [&left_pruned, &right_pruned] {
+      if matches!(side.data(), TypeData::Param { .. }) {
+        let number_ty = Type::number();
+        self.mismatch(IssueAt::Expr(right_id), &number_ty, side);
+        return;
+      }
+    }
     if left_pruned.data() == right_pruned.data() {
       return;
     }

@@ -155,11 +155,17 @@ impl Checker<'_> {
       return Type::int();
     }
     if diagnose {
+      // #46: every non-numeric operand is diagnosed, including the
+      // "other" class (a rigid generic `T`, an `Option`, a tuple):
+      // arithmetic promises a numeric (or String-concat, handled in
+      // `arithmetic_result`) operand, and `Extern` results must not
+      // silently satisfy an `Int` return. `Var`/`Extern`/`Never`
+      // never reach here as concrete operands.
       let number_ty = Type::number();
-      if !numeric(left_class) && left_class != "other" {
-        self.mismatch(IssueAt::Expr(left_id), &number_ty, left);
-      } else if !numeric(right_class) && right_class != "other" {
-        self.mismatch(IssueAt::Expr(right_id), &number_ty, left);
+      for (side, side_id, class) in [(left, left_id, left_class), (right, right_id, right_class)] {
+        if !numeric(class) && !matches!(class, "var" | "Extern" | "Never") {
+          self.mismatch(IssueAt::Expr(side_id), &number_ty, side);
+        }
       }
     }
     Type::extern_()
