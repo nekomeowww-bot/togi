@@ -414,6 +414,35 @@ fn generic_parameter_operations_are_checked() {
 }
 
 #[test]
+fn open_record_param_cannot_widen_to_wider_record() {
+  // #42: a parameter annotated `{ a: Int }` (an open row) does not
+  // possess a `b` field; returning/passing it where
+  // `{ a: Int, b: String }` is expected is a mismatch.
+  for source in [
+    "fn widen(p: { a: Int }) -> { a: Int, b: String } = p\nlet q = widen({ a: 1 })\nlet n: Int = q.b.length\nconsole.log(n)\n",
+    "fn widen(p: { a: Int }) -> { a: Int, b: String } {\n  let q: { a: Int, b: String } = p\n  q\n}\n",
+    "fn take(p: { a: Int, b: String }) -> Int = p.a\nfn widen(p: { a: Int }) -> Int = take(p)\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics.iter().any(|d| d.contains("togi/type-mismatch")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Width subtyping the other way stays legal: a record with more
+  // fields fits a narrower open expectation, and an open parameter
+  // fits the same open expectation.
+  for source in [
+    "fn widen(p: { a: Int }) -> { a: Int } = p\nlet r = { a: 1, b: 'x' }\nlet q = widen(r)\nconsole.log(q.a)\n",
+    "fn widen(p: { a: Int }) -> { a: Int } = p\nfn again(p: { a: Int }) -> { a: Int } = widen(p)\n",
+    "fn take(p: { a: Int }) -> Int = p.a\nlet r = { a: 1, extra: true }\nlet n = take(r)\nconsole.log(n)\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn nested_capture_in_an_inner_call_names_the_trap_and_the_fix() {
   // `_.price` lifts at `addTax`, not at the outer `map`: the error
   // must say so and point at the arrow/composition spellings.

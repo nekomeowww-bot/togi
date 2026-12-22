@@ -223,7 +223,11 @@ impl Checker<'_> {
         },
         None => match found_tail {
           RowTail::Var(_) => missing.push((name.clone(), expected_ty.clone())),
-          RowTail::Open => {},
+          // #42: only an *expected* open tail accepts extra found
+          // fields. A found open tail (a `{ a: Int }` parameter)
+          // does not possess the missing field, so widening it to a
+          // wider record fails, exactly like a closed row.
+          RowTail::Open => return false,
           RowTail::Closed => return false,
         },
       }
