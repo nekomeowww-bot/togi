@@ -99,12 +99,11 @@ impl Checker<'_> {
       self.exhaustive_matches.insert(match_id);
       return;
     }
-    if arms.is_empty() {
-      // A match with no arms is a syntax/lowering error already
-      // (for example `let x = match y`); analyzing it would only
-      // cascade a second diagnostic onto the broken construct.
-      return;
-    }
+    // #47: an empty match (`match x { }`) covers nothing — the
+    // coverage analysis below reports it as non-exhaustive with
+    // the `_` witness, instead of passing check and throwing
+    // `non-exhaustive match` at runtime. (A `Never` subject was
+    // handled above and stays vacuously exhaustive.)
     let pats: Vec<Pat> = arms
       .iter()
       .map(|arm| self.normalize_pattern(arm.pattern, &subject, 0))

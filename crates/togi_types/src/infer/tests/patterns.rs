@@ -148,6 +148,34 @@ fn let_else_block_must_diverge() {
 }
 
 #[test]
+fn empty_match_is_non_exhaustive() {
+  // #47: `match x { }` covers nothing; the runtime throw it
+  // produces must be a compile diagnostic instead.
+  for source in [
+    "fn h(n: Int) -> Int = match n { }\n",
+    "enum E { A, B }\nfn k(e: E) -> Int = match e { }\n",
+    "fn f(o: Option<Int>) -> Int = match o { }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/non-exhaustive-match")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // A `Never` subject (e.g. the result of `panic`) is vacuously
+  // exhaustive, and ordinary exhaustive matches are untouched.
+  for source in [
+    "fn f(o: Option<Int>) -> Int = match o { Some(v) => v, None => 0 }\n",
+    "fn f(n: Int) -> Int = match n { _ => 0 }\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn unreachable_arm_is_a_warning() {
   let diagnostics = diagnostics_of(
     "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",
