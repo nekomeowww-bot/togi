@@ -403,10 +403,14 @@ fn lint_file_with_receipt(
   };
   let root = module.syntax().clone();
   let file_path = file.path(db).to_owned();
-  let rules = if config.architecture_rules.is_empty() {
-    architecture_rules_for_db_file(package.root(db), &file_path)
+  let (rules, config_errors) = if config.architecture_rules.is_empty() {
+    let load = architecture_config_for_db_file(package.root(db), &file_path);
+    (load.rules, load.errors)
   } else {
-    config.architecture_rules.clone()
+    (
+      config.architecture_rules.clone(),
+      rules::architecture::architecture_rule_glob_errors(&config.architecture_rules),
+    )
   };
   let grit_rules = if config.grit_rules.is_empty() {
     grit_rules_for_db_file(package.root(db), &file_path)
@@ -429,7 +433,25 @@ fn lint_file_with_receipt(
   check_unused_bindings(&root, &mut state);
   check_pedantic_copies(db, package, &root, &mut state);
   check_unused_imports(&mut state);
-  check_architecture(&root, &file_path, &rules, &mut state);
+  // Configuration problems fail closed: a package.json that could
+  // not be honoured is named on every linted file rather than
+  // silently disabling the architecture rules. Reported directly
+  // (not through `#[allow]`): a broken config cannot be suppressed.
+  for error in &config_errors {
+    state.diagnostics.push(
+      LintDiagnostic::new(
+        ARCHITECTURE_CODE,
+        Severity::Error,
+        error.clone(),
+        togi_syntax::TextRange::new(
+          togi_syntax::TextSize::from(0),
+          togi_syntax::TextSize::from(0),
+        ),
+      )
+      .with_hint("fix the architecture configuration in package.json"),
+    );
+  }
+  check_architecture(db, package, file, &root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
   check_tsdoc(&root, imported_deprecated, &mut state);
   for diagnostic in workspace {
@@ -455,7 +477,7 @@ mod rules;
 use allow::{State, check_placeholder_reasons, collect_allows};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
-  architecture::{architecture_rules_for_db_file, check_architecture},
+  architecture::{architecture_config_for_db_file, check_architecture},
   contracts::{check_unproven_contracts, has_contract_attributes},
   grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,

@@ -290,6 +290,252 @@ fn architecture_suppression_needs_a_reason() {
   assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
 }
 
+fn fixture_rule() -> ArchitectureRule {
+  ArchitectureRule::new("src/domain/**", vec!["../ui/**".to_owned()], vec![
+    "Js".to_owned(),
+    "Async".to_owned(),
+  ])
+}
+
+fn arch_diags(source: &str, path: &str) -> Vec<super::LintDiagnostic> {
+  lint_with(source, path, LintConfig {
+    architecture_rules: vec![fixture_rule()],
+    grit_rules: Vec::new(),
+  })
+  .into_iter()
+  .filter(|d| d.code == ARCHITECTURE_CODE)
+  .collect()
+}
+
+#[test]
+fn architecture_flags_reexport_and_inferred_js_in_clean_shape() {
+  // #77 clean.tg: a re-export edge plus a Js call with no written row.
+  let source = "export { widget } from '../ui/x.tg'\n\
+                fn log(x: Int) {\n  console.log(x)\n}\nlog(1)\n";
+  let diags = arch_diags(source, "src/domain/clean.tg");
+  assert!(
+    diags.iter().any(|d| d.message.contains("../ui/x.tg")),
+    "re-export of denied module must be named: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.message.contains("Js") && d.message.contains("log")),
+    "inferred Js in `log` must be named: {diags:?}"
+  );
+}
+
+#[test]
+fn architecture_flags_every_price_edge_and_alias_use() {
+  // #77 price.tg shapes: export-from, export *, namespace import,
+  // `./` inside the specifier, a `../../src/…` detour, and a local
+  // effect alias used in a written row.
+  let source = "effect App = Js\n\
+                fn viaAlias(x: Int) -> Int with App {\n  console.log(x)\n  x\n}\n\
+                export { widget } from '../ui/x.tg'\n\
+                export * from '../ui/x.tg'\n\
+                import * as ui from '../ui/x.tg'\n\
+                import { widget as w2 } from '../ui/./x.tg'\n\
+                import { widget as w3 } from '../../src/ui/x.tg'\n\
+                export fn total(x: Int) -> Int {\n  x + ui.widget() + w2() + w3()\n}\n";
+  let diags = arch_diags(source, "src/domain/price.tg");
+  for specifier in ["../ui/x.tg", "../ui/./x.tg", "../../src/ui/x.tg"] {
+    assert!(
+      diags.iter().any(|d| d.message.contains(specifier)),
+      "denied specifier {specifier} must be named: {diags:?}"
+    );
+  }
+  let specifier_diags = diags
+    .iter()
+    .filter(|d| d.message.contains("x.tg") && d.message.contains("denyImports"))
+    .count();
+  assert!(
+    specifier_diags >= 5,
+    "all five module edges must be named, got {specifier_diags}: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.message.contains("via") || d.message.contains("`Js`")),
+    "alias-expanded Js must be named: {diags:?}"
+  );
+  assert!(
+    diags.len() >= 7,
+    "expected specifier plus effect findings, got: {diags:?}"
+  );
+}
+
+#[test]
+fn architecture_flags_deep_import_and_imported_effect_alias() {
+  // #77 deep.tg: `../../` specifiers and an imported effect alias
+  // whose row expands to denied natives.
+  let db = togi_db::Database::default();
+  let effects = togi_db::SourceFile::new(
+    &db,
+    "src/shared/effects.tg".to_owned(),
+    "export effect App = Js + Async\n".to_owned(),
+    FileKind::Tg,
+  );
+  let widget = togi_db::SourceFile::new(
+    &db,
+    "src/ui/x.tg".to_owned(),
+    "export fn widget() -> Int = 1\n".to_owned(),
+    FileKind::Tg,
+  );
+  let deep_source = "import { widget } from '../../ui/x.tg'\n\
+                     import { App } from '../../shared/effects.tg'\n\
+                     export fn total(x: Int) -> Int with App {\n  console.log(x)\n  x + widget()\n}\n";
+  let deep = togi_db::SourceFile::new(
+    &db,
+    "src/domain/sub/deep.tg".to_owned(),
+    deep_source.to_owned(),
+    FileKind::Tg,
+  );
+  let package = togi_db::Package::new(&db, String::new(), vec![effects, widget, deep]);
+  let diags: Vec<_> = lint_file(&db, package, deep, &LintConfig {
+    architecture_rules: vec![fixture_rule()],
+    grit_rules: Vec::new(),
+  })
+  .into_iter()
+  .filter(|d| d.code == ARCHITECTURE_CODE)
+  .collect();
+  assert!(
+    diags.iter().any(|d| d.message.contains("../../ui/x.tg")),
+    "deep denied import must be named: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("Js")),
+    "imported alias must expand to Js: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("Async")),
+    "imported alias must expand to Async: {diags:?}"
+  );
+}
+
+#[test]
+fn architecture_legit_config_stays_green() {
+  let pure = "fn doubleValue(x: Int) -> Int = x * 2\n\
+              export fn useIt() -> Int {\n  let n = doubleValue(2)\n  n\n}\n";
+  assert!(
+    arch_diags(pure, "src/domain/pure.tg").is_empty(),
+    "pure file under a legit rule must stay clean"
+  );
+  // A resolved import outside the deny pattern, called from a pure
+  // function, stays clean (multi-file: the callee resolves).
+  let db = togi_db::Database::default();
+  let helper = togi_db::SourceFile::new(
+    &db,
+    "src/shared/helper.tg".to_owned(),
+    "export fn helper(x: Int) -> Int = x + 1\n".to_owned(),
+    FileKind::Tg,
+  );
+  let shared = togi_db::SourceFile::new(
+    &db,
+    "src/domain/main.tg".to_owned(),
+    "import { helper } from '../shared/helper.tg'\n\
+     export fn main(x: Int) -> Int = helper(x)\n"
+      .to_owned(),
+    FileKind::Tg,
+  );
+  let package = togi_db::Package::new(&db, String::new(), vec![helper, shared]);
+  let shared_diags: Vec<_> = lint_file(&db, package, shared, &LintConfig {
+    architecture_rules: vec![fixture_rule()],
+    grit_rules: Vec::new(),
+  })
+  .into_iter()
+  .filter(|d| d.code == ARCHITECTURE_CODE)
+  .collect();
+  assert!(
+    shared_diags.is_empty(),
+    "import outside the deny pattern must stay clean: {shared_diags:?}"
+  );
+}
+
+fn lint_on_disk_package_json(
+  package_json: &str,
+  source: &str,
+  tag: &str,
+) -> Vec<super::LintDiagnostic> {
+  let dir: PathBuf =
+    std::env::temp_dir().join(format!("sumu-lint-archcfg-{tag}-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(dir.join("src/domain")).expect("create domain dir");
+  std::fs::write(dir.join("package.json"), package_json).expect("write package.json");
+  let db = togi_db::Database::default();
+  let file = togi_db::SourceFile::new(
+    &db,
+    "src/domain/main.tg".to_owned(),
+    source.to_owned(),
+    FileKind::Tg,
+  );
+  let package = togi_db::Package::new(&db, dir.to_string_lossy().into_owned(), vec![file]);
+  let diags = lint_file(&db, package, file, &LintConfig::default());
+  let _ = std::fs::remove_dir_all(&dir);
+  diags
+}
+
+#[test]
+fn architecture_invalid_package_json_is_diagnosed_not_silent() {
+  let source = "import React from 'react'\nfn f() = React\n";
+  for (tag, text) in [
+    ("badjson", "{ not json"),
+    (
+      "badglob",
+      r#"{"togi":{"rules":[{"files":"[unclosed","denyImports":["react"],"denyEffects":["Js"]}]}}"#,
+    ),
+    (
+      "badglobdeny",
+      r#"{"togi":{"rules":[{"files":"src/domain/**","denyImports":["[unclosed"],"denyEffects":[]}]}}"#,
+    ),
+    (
+      "nofiles",
+      r#"{"togi":{"rules":[{"denyImports":["react"]}]}}"#,
+    ),
+    (
+      "badtype",
+      r#"{"togi":{"rules":[{"files":"src/domain/**","denyImports":7}]}}"#,
+    ),
+  ] {
+    let diags = lint_on_disk_package_json(text, source, tag);
+    assert!(
+      diags.iter().any(|d| {
+        d.code == ARCHITECTURE_CODE
+          && d.severity == Severity::Error
+          && d.message.contains("package.json")
+      }),
+      "config case {tag} must produce a named architecture error: {diags:?}"
+    );
+  }
+}
+
+#[test]
+fn architecture_bom_package_json_rules_are_honoured() {
+  // A BOM-prefixed package.json is read (its rules enforced), not
+  // silently dropped.
+  let text = "\u{feff}{\"togi\":{\"rules\":[{\"files\":\"src/domain/**\",\
+              \"denyImports\":[\"react\"],\"denyEffects\":[\"Js\"]}]}}";
+  let source = "import React from 'react'\nfn f() -> Int with Js = React\n";
+  let diags = lint_on_disk_package_json(text, source, "bom");
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == ARCHITECTURE_CODE && d.message.contains("react")),
+    "BOM config rules must be enforced: {diags:?}"
+  );
+}
+
+#[test]
+fn architecture_valid_package_json_without_violations_stays_green() {
+  let text = r#"{"togi":{"rules":[{"files":"src/domain/**","denyImports":["react"],"denyEffects":["Js"]}]}}"#;
+  let source = "fn f(x: Int) -> Int = x + 1\n";
+  let diags = lint_on_disk_package_json(text, source, "green");
+  assert!(
+    diags.iter().all(|d| d.code != ARCHITECTURE_CODE),
+    "valid config with no violations must stay clean: {diags:?}"
+  );
+}
+
 #[test]
 fn package_json_rules_parse_list_and_object_forms() {
   let list = r#"{"name":"x","togi":{"rules":[{"files":"src/domain/**","denyImports":["react","src/ui/**"],"denyEffects":["Js","Async"]}]}}"#;
