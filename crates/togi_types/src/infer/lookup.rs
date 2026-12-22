@@ -1446,13 +1446,129 @@ impl Checker<'_> {
         (prov, ty)
       },
       Some(Expr::Index { object, .. }) => {
-        let (_, base_ty) = self.value_provenance(ctx, object, depth + 1);
+        // U4: an index step has no member name to append, but the
+        // element of a dep array carries the array member's
+        // provenance to the verdict consumers exactly as a `for`
+        // element over the same iterable does (U1): the verdict
+        // resolves the member chain against the element type the
+        // array member denotes. The type channel keeps the index
+        // selector (element type), as before.
+        let (base_prov, base_ty) = self.value_provenance(ctx, object, depth + 1);
         let ty = base_ty.and_then(|base_ty| {
           self
             .type_for_selector(&base_ty, &[TaintSlot::Index])
             .or_else(|| recorded.clone())
         });
-        (None, ty)
+        (base_prov, ty)
+      },
+      Some(Expr::Await(arg)) => {
+        // U4: awaiting unwraps one `Promise<…>` layer to the value
+        // inside, which keeps the promise value's provenance. For
+        // an `Inline` provenance the verdict consumers read member
+        // chains at the top level of the inner type text, so a
+        // `Promise<…>` result type is unwrapped textually here;
+        // other provenances keep their chain (a verdict lookup
+        // that cannot resolve them stays undecided, never wrong).
+        // The type side keeps the recorded (already unwrapped)
+        // type, not the promise's.
+        let (prov, _) = self.value_provenance(ctx, arg, depth + 1);
+        (prov.map(unwrap_promise_inner), recorded.clone())
+      },
+      Some(Expr::Propagate(arg)) => {
+        // U4: `?` unwraps a `Result`/`Option` to the value inside,
+        // which keeps the wrapped value's provenance. The type
+        // side keeps the recorded (already unwrapped) type.
+        let (prov, _) = self.value_provenance(ctx, arg, depth + 1);
+        (prov, recorded.clone())
+      },
+      Some(Expr::Try(_)) => {
+        // U4 documented None: `.try` wraps its value in a fresh
+        // `Result<_, Unknown>`, so the result is not the dep
+        // object. The verdict consumers (member-call/member-value
+        // verdicts and traced substitution) read provenance as
+        // "this value is that object", so inheriting the wrapped
+        // value's provenance would verdict the wrapper as the
+        // object. `None` is the sound direction.
+        (None, recorded.clone())
+      },
+      Some(Expr::New { .. }) => {
+        // U4 documented None: `new` builds a fresh instance of the
+        // callee's class; the instance is not the constructor
+        // object, so callee provenance would verdict instance
+        // member calls against the constructor's own `.d.ts`
+        // declarations. The `new` escape check itself is U5's, at
+        // the construction site. `None` is the sound direction.
+        (None, recorded.clone())
+      },
+      Some(Expr::Handle { expr, clauses }) => {
+        // U4: with no `return` clause a handle evaluates to its
+        // expression's value, so the provenance (and traced type)
+        // flows through. A `return` clause transforms the value
+        // through its clause body; that transfer belongs to the
+        // clause-parameter work (U5), so the provenance drops to
+        // `None` rather than resurrecting the untransformed
+        // value's verdicts on the transformed result.
+        if clauses
+          .iter()
+          .any(|clause| matches!(clause, togi_hir::HandlerClause::Return { .. }))
+        {
+          (None, recorded.clone())
+        } else {
+          let (prov, ty) = self.value_provenance(ctx, expr, depth + 1);
+          (prov, ty.or_else(|| recorded.clone()))
+        }
+      },
+      Some(Expr::Jsx { .. }) => {
+        // U4 documented None: a JSX element is a fresh element
+        // value built from the tag/attributes/children; it is not
+        // any of them, so no attribute or child's provenance may
+        // verdict member calls on the element. `None` is the
+        // sound direction for every verdict consumer.
+        (None, recorded.clone())
+      },
+      Some(Expr::Template { .. }) => {
+        // U4 documented None: a template literal evaluates to a
+        // string, not to any interpolated value, so an
+        // interpolation's provenance must not verdict the string.
+        // `None` is the sound direction for every verdict consumer.
+        (None, recorded.clone())
+      },
+      Some(Expr::Spread(arg)) => {
+        // U4: a spread value denotes the collection being spread
+        // (its elements are spliced here); as a fold value it
+        // carries that collection's provenance. Whole-array
+        // must-agree over the surrounding literal separates the
+        // spliced elements from clean siblings. (Spread call
+        // *arguments* are U5's, at the call site.)
+        let (prov, ty) = self.value_provenance(ctx, arg, depth + 1);
+        (prov, ty.or_else(|| recorded.clone()))
+      },
+      Some(Expr::Record { fields }) => {
+        // U4: the whole record carries a provenance only when
+        // every field value (a spread field contributes its
+        // argument's) agrees on the same one — must-agree, as at
+        // branch merges. The type side keeps the recorded type.
+        let candidates: Vec<Option<ExternProvenance>> = fields
+          .iter()
+          .map(|field| {
+            let value = match field {
+              togi_hir::RecordField::Field { value, .. } | togi_hir::RecordField::Spread(value) =>
+                *value,
+            };
+            self.value_provenance(ctx, value, depth + 1).0
+          })
+          .collect();
+        (agree_prov(candidates), recorded.clone())
+      },
+      Some(Expr::Array(elems) | Expr::Tuple(elems)) => {
+        // U4: the whole array/tuple carries a provenance only when
+        // every element agrees on the same one — must-agree, as at
+        // branch merges. The type side keeps the recorded type.
+        let candidates: Vec<Option<ExternProvenance>> = elems
+          .iter()
+          .map(|elem| self.value_provenance(ctx, *elem, depth + 1).0)
+          .collect();
+        (agree_prov(candidates), recorded.clone())
       },
       Some(Expr::Call { callee, args, .. }) => {
         let arg_provs = self.eval_call_args(ctx, &args, depth + 1);
@@ -1601,6 +1717,14 @@ impl Checker<'_> {
           agree_type(tys).or_else(|| recorded.clone()),
         )
       },
+      // Remaining kinds carry no whole-value provenance: literals
+      // and computed values (`Binary`, `Unary`, `Range`) are fresh
+      // values that are not any operand; an `If` without `else`
+      // agrees its then-branch against the implicit unit (`None`);
+      // `Return(None)`/`Break`/`Continue` carry no value. Every
+      // verdict consumer reads `None` as "no evidence", the sound
+      // direction for shapes with no identity to preserve. The
+      // type side keeps the recorded type.
       _ => (None, recorded.clone()),
     };
     let ty = if depth > 32 { recorded } else { ty };
@@ -3522,6 +3646,49 @@ fn member_chain_base(body: &Body, mut id: ExprId) -> Option<(ExprId, Vec<String>
   }
   chain.reverse();
   Some((id, chain))
+}
+
+/// Unwraps one outer `Promise<…>` layer of an `Inline`
+/// provenance's inner type text (the `Await` fold arm): the
+/// verdict consumers read member chains at the top level of the
+/// inner text, where a `Promise<…>` wrapper would hide the object
+/// type. Non-`Promise` and non-`Inline` provenances pass through
+/// unchanged.
+fn unwrap_promise_inner(prov: ExternProvenance) -> ExternProvenance {
+  let ExternProvenance::Inline {
+    source,
+    inner,
+    chain,
+  } = &prov
+  else {
+    return prov;
+  };
+  let Some(rest) = inner.trim().strip_prefix("Promise<") else {
+    return prov;
+  };
+  let synthetic = format!("<{rest}");
+  let Some(close) = dts_matching(&synthetic, 0, '<', '>') else {
+    return prov;
+  };
+  if !synthetic[close + 1 ..].trim().is_empty() {
+    return prov;
+  }
+  let unwrapped = synthetic[1 .. close].trim();
+  // The verdict consumers read the brace-less object inner text
+  // (as `call_return_inner` derives it), so a `{…}` element type
+  // loses its braces; a named element type has no text to derive
+  // here and stays as written (its verdicts stay undecided).
+  let unwrapped = if unwrapped.starts_with('{') {
+    dts_matching(unwrapped, 0, '{', '}')
+      .map_or(unwrapped, |brace_close| unwrapped[1 .. brace_close].trim())
+  } else {
+    unwrapped
+  };
+  ExternProvenance::Inline {
+    source: source.clone(),
+    inner: unwrapped.to_owned(),
+    chain: chain.clone(),
+  }
 }
 
 /// Appends one member step to a provenance (`dep.api` from the
