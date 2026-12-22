@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, fmt::Write as _, path::PathBuf};
 
 use oxc_allocator::ArenaVec;
 use oxc_ast::{
@@ -13,6 +13,7 @@ use oxc_ast::{
     BinaryOperator,
     BindingPattern,
     Declaration,
+    Directive,
     Expression,
     FormalParameter,
     FormalParameterKind,
@@ -26,6 +27,7 @@ use oxc_ast::{
     ObjectAssignmentTarget,
     PropertyKey,
     Statement,
+    StringLiteral,
   },
   builder::AstBuilder,
 };
@@ -63,12 +65,17 @@ use crate::{
 /// JavaScript (so Node's `--enable-source-maps` finds it anywhere).
 pub fn print_program<'a>(
   builder: &AstBuilder<'a>,
+  directives: Vec<Directive<'a>>,
   statements: Vec<Statement<'a>>,
   source_text: &'a str,
   source_len: usize,
   source_path: &str,
   jsx_preserved: bool,
 ) -> EmitOutput {
+  let mut directive_vec = ArenaVec::new_in(builder);
+  for directive in directives {
+    directive_vec.push(directive);
+  }
   let mut body = ArenaVec::new_in(builder);
   for statement in statements {
     body.push(statement);
@@ -79,7 +86,7 @@ pub fn print_program<'a>(
     source_text,
     ArenaVec::new_in(builder),
     None,
-    ArenaVec::new_in(builder),
+    directive_vec,
     body,
     builder,
   );
@@ -114,7 +121,92 @@ pub fn print_program<'a>(
   }
 }
 
+/// The string literal of a bare (`'…';`) or parenthesized
+/// (`(…)`-wrapped) string-literal expression statement, unwrapping
+/// any parentheses: a directive-prologue candidate under JavaScript
+/// semantics.
+fn string_literal_of<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s StringLiteral<'a>> {
+  let Statement::ExpressionStatement(stmt) = statement else {
+    return None;
+  };
+  unwrap_string_literal(&stmt.expression)
+}
+
+/// [`string_literal_of`]'s expression recursion, through any
+/// parentheses layers.
+fn unwrap_string_literal<'s, 'a>(expr: &'s Expression<'a>) -> Option<&'s StringLiteral<'a>> {
+  match expr {
+    Expression::StringLiteral(literal) => Some(literal),
+    Expression::ParenthesizedExpression(paren) => unwrap_string_literal(&paren.expression),
+    _ => None,
+  }
+}
+
+/// The raw directive text for `value`: oxc prints a directive's raw
+/// field verbatim between quotes, so the decoded value is escaped
+/// for a single-quoted JavaScript string (`\`, `'`, line breaks and
+/// other controls). Escapes are skipped by oxc's quote choice, and
+/// a bare `"` inside single quotes is valid, so the printed form is
+/// always a well-formed single-quoted directive.
+fn escape_directive_raw(value: &str) -> String {
+  let mut raw = String::with_capacity(value.len());
+  for ch in value.chars() {
+    match ch {
+      '\\' => raw.push_str("\\\\"),
+      '\'' => raw.push_str("\\'"),
+      '\n' => raw.push_str("\\n"),
+      '\r' => raw.push_str("\\r"),
+      c if c.is_control() => {
+        let _ = write!(raw, "\\u{:04x}", u32::from(c));
+      },
+      c => raw.push(c),
+    }
+  }
+  raw
+}
+
 impl<'a> Emitter<'a> {
+  /// Lifts the maximal leading run of string-literal expression
+  /// statements out of `statements` (the lowered user statements, in
+  /// source order) as oxc directives, preserving each literal's
+  /// span so the source map still points at the source string.
+  ///
+  /// Printed as `Program.directives`, they precede every synthesized
+  /// import and helper, as `'use client'`/`'use server'` require,
+  /// and always emit bare: a leading string *statement* in the body
+  /// is parenthesized by oxc precisely to keep it from being read
+  /// as a directive. The run stops at the first statement that is
+  /// not a string literal (an import or function included), so
+  /// stray later strings keep their current emission.
+  pub fn take_directive_prologue(&self, statements: &mut Vec<Statement<'a>>) -> Vec<Directive<'a>> {
+    let count = statements
+      .iter()
+      .take_while(|statement| string_literal_of(statement).is_some())
+      .count();
+    let directives = statements[.. count]
+      .iter()
+      .map(|statement| {
+        let literal = string_literal_of(statement)
+          .expect("take_directive_prologue measured this prefix as string literals");
+        // Codegen alloc'd the value from a Rust `String`, so it is
+        // always valid `str` (never the wtf-8 `None` case).
+        let value = literal
+          .value
+          .as_str()
+          .expect("codegen-built string values are valid str");
+        let raw = escape_directive_raw(value);
+        Directive::new(
+          literal.span,
+          StringLiteral::new(literal.span, value, None, &self.builder),
+          self.alloc(&raw),
+          &self.builder,
+        )
+      })
+      .collect();
+    statements.drain(.. count);
+    directives
+  }
+
   pub fn formal_params(
     &self,
     js_names: &[String],

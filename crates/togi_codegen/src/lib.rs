@@ -567,6 +567,10 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
       );
     }
   }
+  // The directive prologue (maximal leading string literals) lifts
+  // out of the user statements so it prints ahead of the synthesized
+  // imports below; see `take_directive_prologue`.
+  let directives = emitter.take_directive_prologue(&mut statements);
   let mut program: Vec<Statement<'_>> = Vec::new();
   if let Some(statement) = emitter.jsx_import_statement() {
     program.push(statement);
@@ -587,6 +591,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
   let jsx_preserved = emitter.jsx_preserve && file.kind(db) == togi_syntax::FileKind::Tgx;
   let mut output = print_program(
     &emitter.builder,
+    directives,
     program,
     source_text,
     source_owned.len(),

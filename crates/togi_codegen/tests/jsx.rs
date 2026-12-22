@@ -646,3 +646,143 @@ console.log(direct.type, direct.props.children)\n",
     "{{...props}} must not leak $h onto the DOM element:\n{stdout}\n{code}"
   );
 }
+
+fn emit_tg(name: &str, source: &str) -> togi_codegen::EmitOutput {
+  let db = Database::default();
+  let file = SourceFile::new(&db, name.to_owned(), source.to_owned(), FileKind::Tg);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = togi_types::module_diagnostics(&db, package, file);
+  assert!(
+    diagnostics.is_empty(),
+    "{name} must compile cleanly, got:\n{}",
+    diagnostics
+      .iter()
+      .map(|d| d.render(name, source))
+      .collect::<String>()
+  );
+  togi_codegen::emit_js(&db, package, file)
+}
+
+#[test]
+fn directive_prologue_precedes_synthesized_jsx_import() {
+  let code = emit(
+    "view.tgx",
+    "'use client'\nexport fn Badge(title: String) -> Jsx = <span>{title}</span>\n",
+  );
+  let lines: Vec<&str> = code.lines().collect();
+  assert_eq!(
+    lines.first(),
+    Some(&"'use client';"),
+    "the directive must be line 1, before the synthesized import:\n{code}"
+  );
+  assert!(
+    lines
+      .get(1)
+      .is_some_and(|line| line.starts_with("import { jsx as _jsx }")),
+    "the jsx-runtime import follows the directive:\n{code}"
+  );
+}
+
+#[test]
+fn directive_prologue_emits_bare_in_tg() {
+  let output = emit_tg(
+    "main.tg",
+    "'use client'\nexport fn add(a: Int, b: Int) -> Int = a + b\n",
+  );
+  let code = output.code.expect("must emit code");
+  assert_eq!(
+    code.lines().next(),
+    Some("'use client';"),
+    "the .tg directive must be a bare line-1 directive, not parenthesized:\n{code}"
+  );
+  assert!(
+    !code.contains("('use client')"),
+    "a parenthesized string is not a directive:\n{code}"
+  );
+}
+
+#[test]
+fn parenthesized_directive_source_emits_bare() {
+  let output = emit_tg(
+    "main.tg",
+    "('use client')\nexport fn add(a: Int, b: Int) -> Int = a + b\n",
+  );
+  let code = output.code.expect("must emit code");
+  assert_eq!(
+    code.lines().next(),
+    Some("'use client';"),
+    "a parenthesized leading string must emit as a bare directive:\n{code}"
+  );
+}
+
+#[test]
+fn maximal_leading_strings_lift_and_stray_string_stays() {
+  let output = emit_tg(
+    "main.tg",
+    "'use client'\n'say \"hi\"'\nexport fn add(a: Int, b: Int) -> Int = a + b\n'after'\n",
+  );
+  let code = output.code.expect("must emit code");
+  let lines: Vec<&str> = code.lines().collect();
+  assert_eq!(lines.first(), Some(&"'use client';"), "{code}");
+  assert_eq!(lines.get(1), Some(&"'say \"hi\"';"), "{code}");
+  let fn_at = code.find("export function add").expect("fn emitted");
+  let stray_at = code
+    .find("'after';")
+    .expect("stray string stays a statement");
+  assert!(
+    fn_at < stray_at,
+    "a non-leading string must not be lifted ahead of the function:\n{code}"
+  );
+  assert!(
+    !code.contains("('after')") && !code.contains("('use client')"),
+    "no directive candidate may be parenthesized:\n{code}"
+  );
+}
+
+#[test]
+fn directive_source_map_points_at_the_source_string() {
+  let output = emit_tg(
+    "main.tg",
+    "'use client'\nexport fn add(a: Int, b: Int) -> Int = a + b\n",
+  );
+  let map: serde_json::Value =
+    serde_json::from_str(&output.source_map.expect("source map present"))
+      .expect("source map is JSON");
+  let mappings = map["mappings"].as_str().expect("mappings field");
+  let first_segment = mappings
+    .split(';')
+    .next()
+    .and_then(|line| line.split(',').next())
+    .expect("first generated line has a segment");
+  assert_eq!(
+    decode_vlq_segment(first_segment),
+    vec![0, 0, 0, 0],
+    "generated (0, 0) must map to the source string at (0, 0); mappings: {mappings}"
+  );
+}
+
+/// One source-map segment: base64-VLQ signed fields.
+fn decode_vlq_segment(segment: &str) -> Vec<i64> {
+  const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let mut values = Vec::new();
+  let mut pending: i64 = 0;
+  let mut shift = 0_u32;
+  for &byte in segment.as_bytes() {
+    let digit = i64::try_from(B64.iter().position(|&c| c == byte).expect("base64 digit"))
+      .expect("digit fits i64");
+    pending += (digit & 31) << shift;
+    if digit & 32 == 0 {
+      let magnitude = pending >> 1;
+      values.push(if pending & 1 == 1 {
+        -magnitude
+      } else {
+        magnitude
+      });
+      pending = 0;
+      shift = 0;
+    } else {
+      shift += 5;
+    }
+  }
+  values
+}
