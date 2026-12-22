@@ -1,0 +1,5 @@
+fn f(u: Unknown) -> Int {
+  let g = (x) => 1
+  g(u)
+}
+console.log(f(1))

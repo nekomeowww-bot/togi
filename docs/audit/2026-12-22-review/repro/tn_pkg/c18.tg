@@ -1,0 +1,3 @@
+effect Abort { ctl abort(reason: String) -> Never }
+import { take, each, eachP, api, mk, Foo, anyv, callIt } from 'libpkg'
+fn m() -> Array<Int> with Abort = [1].map(x => Abort::abort('x'))

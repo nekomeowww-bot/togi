@@ -1,0 +1,3 @@
+export fn id<T>(x: T) -> T = x
+export fn two() -> (Int, String) = (id(1), id('s'))
+console.log(two())

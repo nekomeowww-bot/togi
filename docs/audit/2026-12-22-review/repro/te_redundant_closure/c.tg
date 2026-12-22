@@ -1,0 +1,12 @@
+fn mk() -> fn(Int) -> Int with Js {
+  console.log('made')
+  x => x + 1
+}
+fn lookup(k: String) -> fn(Int) -> Int = x => x + k.length
+fn g(xs: Array<Int>, strs: Array<String>) with Js {
+  let a = xs.map(x => mk()(x))
+  let b = strs.map(s => Number.parseInt(s))
+  let c = xs.map(x => lookup('a  b')(x))
+  console.log(a, b, c)
+}
+g([1, 2, 3], ['10', '10', '10'])

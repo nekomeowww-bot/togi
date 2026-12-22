@@ -1,0 +1,5 @@
+fn f(o: Option<Int>) -> Int {
+  let Some(x) = o else { console.log('none') }
+  x
+}
+console.log(f(None))

@@ -1,0 +1,9 @@
+let mut counter = 0
+fn bump() -> () { counter += 1 }
+bump()
+console.log(counter)
+fn pure(x: Int) -> Int {
+  counter += x
+  counter
+}
+console.log(pure(2))

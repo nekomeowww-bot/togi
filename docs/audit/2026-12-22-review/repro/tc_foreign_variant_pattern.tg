@@ -1,0 +1,4 @@
+enum A { X { v: Int }, Y }
+enum B { X { v: String }, Z }
+fn h(a: A) -> Int = match a { B::Z => 1, B::X { v } => v.length, _ => 0 }
+console.log(h(A::Y))

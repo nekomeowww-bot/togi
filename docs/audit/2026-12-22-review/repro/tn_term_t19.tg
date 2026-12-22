@@ -1,0 +1,2 @@
+#[total]
+export fn f(n: Int) -> Int = { f }.f(n)

@@ -1,0 +1,7 @@
+type NonNeg = Int where 0 <= self
+struct Plain { k: Int }
+#[derive(Decode)]
+struct A { n: NonNeg, xs: Array<Int>, s: Set<Int>, t: (Int, String) }
+console.log(A::decode(JSON.parse(r'{"n": -5, "xs": [1], "s": [1,1], "t": [1, "x"]}')))
+console.log(decode::<NonNeg>(JSON.parse('-7')))
+console.log(decode::<{ n: NonNeg }>(JSON.parse(r'{"n": -7}')))

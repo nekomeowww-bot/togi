@@ -1,0 +1,1 @@
+export fn bad() -> Int = 1

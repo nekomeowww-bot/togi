@@ -1,0 +1,5 @@
+fn call(g: fn(JsArray<Int>) -> Array<Int>, a: JsArray<Int>) -> Array<Int> = g(a)
+fn f(a: JsArray<Int>) -> Array<Int> {
+  let g = unsafe { Array::fromJsUnchecked }
+  call(g, a)
+}

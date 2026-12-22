@@ -1,0 +1,7 @@
+enum E<T> { A { v: T }, B }
+fn main() -> () with Js {
+  let a: E = E::A { v: 1 }
+  let n: String = match a { A { v } => v, B => '' }
+  console.log(n.length)
+}
+main()

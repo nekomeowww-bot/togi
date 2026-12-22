@@ -1,0 +1,9 @@
+fn apply(g: fn(Int) -> Bool, n: Int) -> Bool = g(n)
+import { take } from 'libpkg'
+#[requires(apply(take, n))]
+export fn f(n: Int) -> Int {
+  let mut i = 0
+  #[invariant(apply(take, i))]
+  while i < n { i += 1 }
+  i
+}

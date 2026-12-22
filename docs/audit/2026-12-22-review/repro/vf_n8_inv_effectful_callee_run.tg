@@ -1,0 +1,21 @@
+effect Counter { fn next() -> Int }
+fn tick(seed: Int) -> Int { next() + seed }
+fn f(n: Int) -> Int with Counter {
+  let mut a = 0
+  let mut b = 0
+  while a < n {
+    a = a + tick(0)
+    b = b + tick(0)
+  }
+  a - b
+}
+fn run() -> Int {
+  let mut c = 0
+  handle f(3) {
+    next() => {
+      c = c + 1
+      c
+    }
+  }
+}
+console.log(run())

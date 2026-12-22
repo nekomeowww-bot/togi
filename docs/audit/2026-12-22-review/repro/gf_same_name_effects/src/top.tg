@@ -1,0 +1,4 @@
+import { Ask, compB } from './b.tg'
+import { run } from './main.tg'
+fn outer() -> String with Ask = run(compB)
+console.log(handle outer() { ask() => resume('hello') })

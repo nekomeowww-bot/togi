@@ -1,0 +1,4 @@
+export fn a() -> Int with Js {
+  console.log(1)
+  1
+}

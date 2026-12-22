@@ -1,0 +1,4 @@
+let m = new Map([['a', 1]])
+let k: Int = m.get('zz')
+m.delete('a')
+console.log(m, k)

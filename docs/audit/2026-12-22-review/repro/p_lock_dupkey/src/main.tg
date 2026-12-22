@@ -1,0 +1,2 @@
+import { add } from 'dep'
+export fn two() -> Number = add(1, 1)

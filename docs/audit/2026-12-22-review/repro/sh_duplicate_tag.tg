@@ -1,0 +1,4 @@
+#[tag('a')]
+#[tag('b')]
+enum E { A { v: Int }, B }
+console.log(A { v: 1 })

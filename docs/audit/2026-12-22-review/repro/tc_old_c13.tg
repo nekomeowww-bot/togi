@@ -1,0 +1,8 @@
+let mut m: Map<String, Int> = Map::new()
+m.set('a', 1)
+let v: Int = m['a']
+let xs = [1, 2]
+let y: Int = xs[5]
+let s = 'abc'
+let c: String = s[10]
+console.log(v, y, c)

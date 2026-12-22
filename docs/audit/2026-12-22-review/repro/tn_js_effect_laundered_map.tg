@@ -1,0 +1,8 @@
+export fn go() -> () {
+  let xs = ['hi'].map(console.log)
+}
+export fn pureLooking() -> Int {
+  go()
+  1
+}
+go()

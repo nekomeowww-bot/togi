@@ -1,0 +1,3 @@
+fn compute() -> Int = 3
+let r = handle compute() { return(x: String) => x.length }
+console.log(r)

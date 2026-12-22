@@ -1,0 +1,8 @@
+import { cb } from 'fake'
+fn main() -> () with Js {
+  cb((x: Int) => {
+    let y: Int = x + 1
+    console.log(y)
+  })
+}
+main()

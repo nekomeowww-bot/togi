@@ -1,0 +1,16 @@
+/**
+ * @example
+ * ```
+ * add(1, 2) == 999
+ * ```
+ */
+export fn add(a: Int, b: Int) -> Int = a + b
+
+/**
+ * @example
+ * ```
+ * let r = add(1, 2)
+ * r == 999
+ * ```
+ */
+export fn addB(a: Int, b: Int) -> Int = a + b

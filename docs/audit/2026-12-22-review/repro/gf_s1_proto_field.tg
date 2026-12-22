@@ -1,0 +1,15 @@
+#[derive(Eq, Inspect, Encode, Decode, Hash)]
+#[tag('ki\'nd\\')]
+enum E { A { v: Int }, B }
+#[derive(Eq, Inspect, Encode, Decode, Hash, Default)]
+struct K { __proto__: Array<Int>, constructor: Int }
+let e = E::A { v: 1 }
+console.log(E::encode(e), E::decode(E::encode(e)), E::inspect(e), e == e)
+let k = K::decode(JSON.parse(r'{"__proto__": [2], "constructor": 3}'))
+console.log(k)
+match k {
+  Ok(v) => console.log(K::encode(v), K::inspect(v), Object.keys(v), Array.isArray(v), v.__proto__),
+  Err(_) => console.log('err'),
+}
+let lit = K { __proto__: [7], constructor: 1 }
+console.log(Object.keys(lit), Array.isArray(lit), lit == lit)

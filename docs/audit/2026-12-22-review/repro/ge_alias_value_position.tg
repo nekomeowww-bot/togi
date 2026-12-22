@@ -1,0 +1,92 @@
+struct Bag { items: Array<Int>, n: Int }
+fn Bag::get(self) -> Array<Int> = self.items
+fn ident(xs: Array<Int>) -> Array<Int> = xs
+
+fn t1() {
+  let mut a = [1]
+  let c = true
+  let b = if c { a } else { [] }
+  a.push(2)
+  console.log('if-expr alias', b.length)
+}
+fn t2() {
+  let mut a = [1]
+  let b = (() => a)()
+  a.push(2)
+  console.log('block alias', b.length)
+}
+fn t3() {
+  let mut a = [1]
+  let b = match 1 { 1 => a, _ => [] }
+  a.push(2)
+  console.log('match alias', b.length)
+}
+fn t4() {
+  let mut a = [1]
+  let b = a |> ident
+  a.push(2)
+  console.log('pipe alias', b.length)
+}
+fn t5() {
+  let bag = Bag { items: [1], n: 0 }
+  let mut got = bag.get()
+  got.push(2)
+  console.log('method-return alias', bag.items.length)
+}
+fn t6() {
+  let mut a = [1]
+  let bag = Bag { items: a, n: 0 }
+  a.push(2)
+  console.log('struct-field alias', bag.items.length)
+}
+fn t7() {
+  let mut a = [1]
+  let (b, c) = (a, 1)
+  a.push(2)
+  console.log('tuple-destructure alias', b.length, c)
+}
+fn t8() {
+  let mut a = [1]
+  let o = Some(a)
+  a.push(2)
+  console.log('Some alias', o.unwrap().length)
+}
+fn t9() {
+  let mut m: Map<String, Array<Int>> = Map::new()
+  m.set('k', [1])
+  let mut v = m.get('k').unwrap()
+  v.push(2)
+  console.log('map-get alias', m.get('k').unwrap().length)
+}
+fn t10() {
+  let mut a = [1]
+  let b = (a)
+  a.push(2)
+  console.log('paren alias', b.length)
+}
+fn t11() {
+  let mut a = [1]
+  let f = () => a
+  let b = f()
+  a.push(2)
+  console.log('closure-return alias', b.length)
+}
+fn t12() {
+  let r = { v: 0 }
+  let c = true
+  let s = if c { r } else { r }
+  r.v = 5
+  console.log('record if alias', s.v)
+}
+t1()
+t2()
+t3()
+t4()
+t5()
+t6()
+t7()
+t8()
+t9()
+t10()
+t11()
+t12()

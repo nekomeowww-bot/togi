@@ -1,0 +1,8 @@
+import { add, area, title } from 'lib'
+fn main() -> () with Js {
+  let s: String = add('a', 'b')
+  let t: Int = title()
+  let a = area({ w: 2 })
+  console.log(s, t + 1, a)
+}
+main()

@@ -1,0 +1,18 @@
+#[derive(Eq, Hash, Inspect, Default)]
+struct H { n: Number, s: String, o: Option<Int>, xs: Array<Int>, m: Map<String, Int>, st: Set<Int>, t: (Int, String), oo: Option<Option<Int>> }
+#[derive(Eq, Hash, Inspect, Default)]
+enum En { A, B { v: Number }, C(String) }
+let d = H::default()
+console.log(d, H::inspect(d), H::hash(d))
+let a = H { ...d, n: 0, m: new Map([['a', 1], ['b', 2]]), st: new Set([1, 2]) }
+let b = H { ...d, n: -0, m: new Map([['b', 2], ['a', 1]]), st: new Set([2, 1]) }
+console.log('eq', a == b, 'hash eq', H::hash(a) == H::hash(b))
+let n1 = H { ...d, n: 0 / 0 }
+let n2 = H { ...d, n: 0 / 0 }
+console.log('nan eq', n1 == n2, H::hash(n1) == H::hash(n2))
+let o1 = H { ...d, oo: Some(None) }
+let o2 = H { ...d, oo: None }
+console.log('oo', o1 == o2, H::hash(o1) == H::hash(o2), H::inspect(o1), H::inspect(o2))
+console.log(En::default(), En::inspect(En::C('x, y')), En::inspect(En::B { v: 1 }), En::hash(En::A), En::hash(En::C('A')))
+console.log(H::inspect(H { ...d, s: 'a, s: b', t: (1, 'x') }))
+console.log(H::inspect(a))

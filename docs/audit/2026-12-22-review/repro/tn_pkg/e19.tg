@@ -1,0 +1,6 @@
+import * as aa from 'aa'
+export fn go() -> Int with Js {
+  let mut ns = aa
+  for x in [aa] { ns = x }
+  ns.secret()
+}

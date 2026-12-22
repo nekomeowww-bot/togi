@@ -1,0 +1,6 @@
+#[ensures(result == 10)]
+export fn f(c: Bool) -> Int {
+  let y = if c { return 1 } else { return 2 }
+  10
+}
+console.log(f(true))

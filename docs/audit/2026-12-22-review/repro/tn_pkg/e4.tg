@@ -1,0 +1,2 @@
+import { secret } from './node_modules/aa/internal.tg'
+export fn go() -> Int with Js = secret()

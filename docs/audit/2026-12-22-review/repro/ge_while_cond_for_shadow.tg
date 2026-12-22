@@ -1,0 +1,31 @@
+fn find(xs: Array<Int>, target: Int) -> Int {
+  let mut i = 0
+  while xs[i] != target && i < 10 {
+    i += 1
+  }
+  i
+}
+console.log('expect 2:', find([5, 6, 7], 7))
+fn iflet(xs: Array<Int>) -> String {
+  let mut ys = xs
+  if let Some(x) = ys.pop() { 'some {x}' } else { 'none' }
+}
+console.log(iflet([0]))
+fn shadow(xs: Array<Array<Int>>) -> Int {
+  let mut n = 0
+  for xs in xs {
+    n += xs.length
+  }
+  n
+}
+console.log(shadow([[1], [2, 3]]))
+fn order() {
+  let lo = (s: String) => {
+    console.log(s)
+    0
+  }
+  for i in lo('start')..lo('end') {
+    console.log(i)
+  }
+}
+order()

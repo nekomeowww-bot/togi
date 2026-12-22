@@ -1,0 +1,4 @@
+export fn foo() -> Int = 1
+count++
+fn bad() -> Int = 'not an int'
+let y: Int = undefinedName

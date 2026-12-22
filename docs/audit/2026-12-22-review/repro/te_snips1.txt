@@ -1,0 +1,137 @@
+let c = a - -b
+let c = a + +b
+let c = a - - b
+let c = - -a
+let c = !!t
+let c = ! !t
+let c = a - (-b)
+let c = a * -b
+let c = a ** -b
+let c = a < -b
+let c = a > -b
+let c = a >= -b
+let c = a .. -b
+let c = a ..= -b
+let c = xs.map(x => -x)
+let c = xs.map(x => !t)
+let c = if -a > 0 { 1 } else { -2 }
+let c = match -a { -1 => -1, _ => +2 }
+for i in -1 .. 2 { g(i) }
+for i in [1, 2] { g(i) }
+let c = xs |> _.map(x => x)
+let c = a |> -_
+let c = [-a, -b]
+let c = (-a, -b)
+let c = g(-a, !t)
+let c = xs[-a]
+let c = xs [0]
+let c = g (a)
+let c = a<b
+let c = a>b
+let c = a<<b
+let c = a>>b
+let c = a&b
+let c = a|b
+let c = a^b
+let c = a< -b
+let c = a<-b
+let c = a ?? b
+let c = a?.b
+let c = a!
+let c = unsafe { a as Int }
+let c = g::<Int>(a)
+let c = a /b/ 2
+let c = 1.5 .toFixed(1)
+let c = 1 .toFixed(1)
+let c = 1..toFixed(1)
+let c = 0x1F + 1_000 + 1e-5
+let c = a-1
+let c = a -1
+let c = a- 1
+let c = g(a)(b)
+let c = g(a) (b)
+let c = x => y => x + y
+let c = (x, y) => { x }
+let c = () => {}
+let c = {}
+let c = ({ a: 1, b })
+let c = ({ ...a, b })
+let c = [...xs, 1]
+let c = P { n: 1 }
+let c = P {}
+let c = a == b != t
+let c = t && !t || t
+let c = a - b - -a - +b
+let c = return -a
+return -a
+return !t
+return [a]
+return (a)
+return { a }
+if t { return } else { return -a }
+let c = loop { break -a }
+while !t { g() }
+let c = a.await
+let c = g().try
+let c = g()?
+let c = a . b
+let c = 'x{ -a }y{ a - -b }z'
+let c = 'x{ g({ a: 1 }) }y'
+let c = "double"
+let c = r'raw{x}'
+let c = 'esc\\\\{x\\\\}'
+let c = '''\n  multi {a}\n  line\n'''
+let c = a /* c1 */ + /* c2 */ b // c3
+let /* k */ c /* m */ = /* n */ a
+let c: Array<Array<Int>> = [[a]]
+let c: (Int) => Int = x => x
+let c: Int | Null = a
+let c = a is Int
+let mut c = a\n  c -= -1
+let mut c = a\n  c++
+let c = -a.b
+let c = -g(a)
+let c = !g(a)
+let c = (a)-(b)
+let c = xs[0]-xs[1]
+let c = xs[0] -xs[1]
+let c = 'a'+'b'
+let c = a+-b
+let c = a*-b
+let c = t&&!t
+let c = a<=-b
+let c = a==-b
+let c = a ..b
+let c = a..b
+let c = ..b
+let c = a..
+let c = xs.map(x => { -x })
+let c = t ? a : b
+let c = handle g() { Ask::get() => resume(-1), return(x) => -x }
+let c = if t { -a } else if !t { +a } else { a }
+let c = match a { x if x > -1 => -x, _ => a }
+let c = match a { 1 | 2 => a, -1 | -2 => b, _ => 0 }
+let c = match a { 1 ..= 5 => a, ..-1 => b, _ => 0 }
+let c = xs.filter(x => x > 0).map(x => x * 2).reduce((acc, x) => acc + x, 0)
+let c = g(a,)
+let c = (a,)
+let c = [a,]
+let c = g(\n    a)
+let c = g(a\n  )
+let c = a\n    * b
+let c = a *\n    b
+let c = a +\n    -b
+let c = a\n  .b\n  .c()
+let c = a\n  |> g
+let c = g(// lc\n  a)
+let c = g(a // lc\n  )
+let c = g(a, // lc\n  b)
+let c = [ // lc\n  ]
+let c = g( /* bc */ )
+let c = if t { // lc\n  a } else { b }
+let c = if t { a } // lc\n  else { b }
+let c = if t { a }\n  // lc\n  else { b }
+let c = match a { // lc\n  1 => a // x\n  , _ => b }
+let c = match a { 1 => a, // x\n  _ => b }
+let c = match a { 1 => a /* x */, /* y */ _ => b }
+let c = g(a /* x */, /* y */ b /* z */,)

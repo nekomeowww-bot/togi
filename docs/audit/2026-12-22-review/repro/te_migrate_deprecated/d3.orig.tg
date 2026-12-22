@@ -1,0 +1,6 @@
+/** @deprecated use newFn instead */
+fn oldFn(x: Int) -> Int = x + 1
+
+fn newFn(x: Int, y: Int) -> Int = x + y
+
+console.log(oldFn(1))

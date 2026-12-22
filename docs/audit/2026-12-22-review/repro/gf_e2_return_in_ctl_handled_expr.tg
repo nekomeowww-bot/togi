@@ -1,0 +1,15 @@
+effect Ask {
+  ctl ask() -> Int
+}
+fn useAsk(v: Int) -> Int with Ask = ask() + v
+fn parse(s: String) -> Result<Int, String> = if s == 'ok' { Ok(1) } else { Err('bad') }
+fn f(s: String) -> Result<Int, String> {
+  let n = handle useAsk(parse(s)?) { ask() => resume(1) }
+  Ok(n + 1)
+}
+console.log(f('ok'), f('no'))
+fn g(b: Bool) -> Int {
+  let n = handle useAsk(if b { return 99 } else { 1 }) { ask() => resume(1) }
+  n + 1000
+}
+console.log(g(true), g(false))

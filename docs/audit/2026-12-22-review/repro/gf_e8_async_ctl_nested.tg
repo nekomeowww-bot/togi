@@ -1,0 +1,33 @@
+effect Ask {
+  ctl ask() -> Int
+}
+effect Other {
+  ctl other() -> Int
+}
+fn delayed(value: Int) = new Promise(resolve => {
+  setTimeout(() => resolve(value), 1)
+})
+fn comp() -> Int with Ask + Async + Js {
+  let a = ask()
+  let b = delayed(a).await
+  a + b + ask()
+}
+fn main() -> () with Async + Js {
+  let r = handle comp().await {
+    ask() => {
+      let v = delayed(7).await
+      resume(v) + 1
+    }
+  }
+  console.log(r)
+}
+main().await
+fn get() -> Int with Ask + Other + Async + Js = ask() + other() + delayed(0).await
+fn layer() -> Int with Other + Async + Js {
+  handle get().await { ask() => resume(1) * 10 }
+}
+fn main2() -> () with Async + Js {
+  let r = handle layer().await { other() => resume(100) }
+  console.log(r)
+}
+main2().await

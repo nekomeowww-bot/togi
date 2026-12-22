@@ -1,0 +1,4 @@
+fn f(a: JsArray<Int>) -> Array<Array<Int>> {
+  let g = unsafe { Array::fromJsUnchecked }
+  [a].map(g)
+}

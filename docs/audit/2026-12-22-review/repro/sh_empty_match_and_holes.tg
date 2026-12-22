@@ -1,0 +1,6 @@
+fn f(p: Array<Int>) -> Int = match p { [a,,b] => a + b, _ => 0 }
+export struct S { a: Int,, b: Int }
+export enum E { A,, B }
+fn h(n: Int) -> Int = match n { }
+fn k(e: E) -> Int = match e { }
+console.log(f([1, 2]), f([1, 2, 3]), h(1), k(A))

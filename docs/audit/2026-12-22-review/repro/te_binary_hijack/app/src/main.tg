@@ -1,0 +1,2 @@
+import { hi } from 'evil-dep/src/lib.tg'
+console.log(hi())

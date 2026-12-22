@@ -1,0 +1,1 @@
+fn view(a: String, b: String) = <p>{a}{b}</p>

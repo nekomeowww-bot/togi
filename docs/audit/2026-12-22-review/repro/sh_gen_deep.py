@@ -1,0 +1,30 @@
+import sys
+kind,n=sys.argv[1],int(sys.argv[2])
+g={
+ 'paren': lambda n: 'let x = '+'('*n+'1'+')'*n+'\n',
+ 'bracket': lambda n: 'let x = '+'['*n+']'*n+'\n',
+ 'unary': lambda n: 'let x = '+'-'*n+'1\n',
+ 'not': lambda n: 'let x = '+'!'*n+'true\n',
+ 'block': lambda n: 'fn f() {\n'+'{'*n+'}'*n+'\n}\n',
+ 'type': lambda n: 'let x: '+'Array<'*n+'Int'+'>'*n+' = []\n',
+ 'tupletype': lambda n: 'type T = '+'('*n+'Int,'+')'*n+'\n',
+ 'pattern': lambda n: 'fn f(x: Int) { match x { '+'Some('*n+'_'+')'*n+' => 1 } }\n',
+ 'member': lambda n: 'let x = a'+'.b'*n+'\n',
+ 'binary': lambda n: 'let x = 1'+' + 1'*n+'\n',
+ 'call': lambda n: 'let x = f'+'()'*n+'\n',
+ 'if': lambda n: 'fn f() {\n'+'if a {'*n+'}'*n+'\n}\n',
+ 'elseif': lambda n: 'fn f() -> Int {\n if a { 1 }'+' else if a { 1 }'*n+' else { 2 }\n}\n',
+ 'closure': lambda n: 'let x = '+'a => '*n+'1\n',
+ 'template': lambda n: 'let x = '+"'{"*n+'1'+"}'"*n+'\n',
+ 'pipe': lambda n: 'let x = a'+' |> f'*n+'\n',
+ 'pow': lambda n: 'let x = 2'+' ** 2'*n+'\n',
+ 'fntype': lambda n: 'type T = '+'(Int) -> '*n+'Int\n',
+ 'openparen': lambda n: 'let x = '+'('*n+'\n',
+ 'openbracket': lambda n: 'let x = '+'['*n+'\n',
+ 'openbrace': lambda n: 'fn f() '+'{'*n+'\n',
+ 'jsx': lambda n: 'let x = '+'<a>'*n+'</a>'*n+'\n',
+ 'try': lambda n: 'let x = a'+'?'*n+'\n',
+ 'orpat': lambda n: 'fn f(x: Int) { match x { 1'+' | 1'*n+' => 1 } }\n',
+ 'record': lambda n: 'let x = '+'{ a: '*n+'1'+' }'*n+'\n',
+}
+sys.stdout.write(g[kind](n))

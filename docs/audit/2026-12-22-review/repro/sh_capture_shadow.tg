@@ -1,0 +1,5 @@
+struct M { v: Int }
+fn M::m(self, o: M) -> Int = self.v * 10 + o.v
+let xs = [M { v: 1 }, M { v: 2 }]
+let fs = xs.map(_.m(_))
+console.log(fs)

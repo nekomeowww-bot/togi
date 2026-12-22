@@ -1,0 +1,5 @@
+fn f(a: JsArray<Int>) -> Array<Int> {
+  let mut m = Map::new()
+  m.set('k', unsafe { Array::fromJsUnchecked })
+  match m.get('k') { Some(g) => g(a), None => [] }
+}

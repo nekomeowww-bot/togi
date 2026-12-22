@@ -1,0 +1,4 @@
+struct S { n: Int }
+#[total]
+fn S::spin(self) -> Int = self.spin()
+export fn go() -> Int = S { n: 1 }.spin()

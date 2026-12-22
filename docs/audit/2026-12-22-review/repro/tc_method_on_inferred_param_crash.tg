@@ -1,0 +1,7 @@
+struct A { n: Int }
+struct B { n: String }
+fn A::show(self) -> Int = self.n
+fn B::show(self) -> String = self.n
+let f = (x) => x.show()
+let r: Int = f(B { n: 's' })
+console.log(r)

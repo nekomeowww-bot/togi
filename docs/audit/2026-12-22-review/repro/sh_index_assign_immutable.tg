@@ -1,0 +1,9 @@
+fn f(xs: Array<Int>) -> Int {
+  xs[0] = 9
+  xs.length = 0
+  xs.length
+}
+let ys = [1, 2]
+ys[1] = 7
+let caller = [1, 2, 3]
+console.log(f(caller), caller, ys)

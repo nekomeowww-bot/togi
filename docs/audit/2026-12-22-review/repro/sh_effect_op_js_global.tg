@@ -1,0 +1,5 @@
+effect Dom { fn alert(msg: String) -> () }
+fn warn() -> () with Dom = alert('x')
+handle warn() {
+  alert(m) => console.log('handled', m),
+}

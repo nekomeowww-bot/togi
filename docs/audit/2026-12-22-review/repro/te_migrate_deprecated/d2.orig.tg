@@ -1,0 +1,6 @@
+/** @deprecated use sub2 instead */
+fn sub(a: Int, b: Int) -> Int = a - b
+
+fn sub2(b: Int, a: Int) -> Int = a - b
+
+console.log(sub(5, 3))

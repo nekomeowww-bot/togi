@@ -1,0 +1,27 @@
+fn drain() -> Int {
+  let mut stack = [3, 0, 5]
+  let mut count = 0
+  while let Some(x) = stack.pop() {
+    count += 1
+  }
+  count
+}
+console.log('expect 3:', drain())
+fn firsts() -> Int {
+  let mut q = ['a', '', 'b']
+  let mut n = 0
+  while let Some(s) = q.shift() {
+    n += 1
+  }
+  n
+}
+console.log('expect 3:', firsts())
+fn flags() -> Int {
+  let mut q = [true, false, true]
+  let mut n = 0
+  while let Some(b) = q.pop() {
+    n += 1
+  }
+  n
+}
+console.log('expect 3:', flags())

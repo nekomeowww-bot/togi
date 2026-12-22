@@ -1,0 +1,5 @@
+let mut m: Map<String, Int> = Map::new()
+m.set('a')
+let mut s: Set<Int> = Set::new()
+s.add()
+console.log(m.get('a'), s.size)

@@ -1,0 +1,12 @@
+effect Counter { fn next() -> Int }
+fn tick(seed: Int) -> Int { next() + seed }
+export fn f(n: Int) -> Int with Counter {
+  let mut a = 0
+  let mut b = 0
+  #[invariant(a == b)]
+  while a < n {
+    a = a + tick(0)
+    b = b + tick(0)
+  }
+  a
+}

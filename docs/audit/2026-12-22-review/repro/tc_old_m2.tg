@@ -1,0 +1,7 @@
+effect St { fn get() -> Int }
+fn f() -> Int with St = get() + 1
+fn g() -> String {
+  let r = handle f() { get() => { return 'x' } }
+  '{r}'
+}
+console.log(g())

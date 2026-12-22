@@ -1,0 +1,60 @@
+struct In { x: Int }
+struct P { inner: In, xs: Array<Int>, n: Int }
+effect Log {
+  fn log(p: P) -> ()
+  fn arr(mut xs: Array<Int>) -> ()
+}
+effect C {
+  ctl take(p: P) -> Int
+}
+fn user() -> Int with Log + Js {
+  let p = P { inner: In { x: 1 }, xs: [1], n: 1 }
+  log(p)
+  let ys = [1, 2]
+  arr(ys)
+  console.log('after fn-op:', p.n, p.inner.x, p.xs, ys)
+  p.n
+}
+handle user() {
+  log(p) => {
+    p.n = 99
+    p.inner.x = 99
+  }
+  arr(mut xs) => {
+    let _ = xs.push(5)
+  }
+}
+fn user2() -> Int with C + Js {
+  let p = P { inner: In { x: 1 }, xs: [1], n: 1 }
+  let r = take(p)
+  console.log('after ctl-op:', p.n, p.inner.x, p.xs)
+  r
+}
+handle user2() {
+  take(p) => {
+    p.n = 99
+    p.inner.x = 99
+    resume(p.n)
+  }
+}
+// closures
+let p0 = P { inner: In { x: 1 }, xs: [1], n: 1 }
+let f = (q: P) => {
+  q.n = 5
+  q.inner.x = 5
+  q
+}
+let q2 = f(p0)
+console.log('closure:', p0.n, p0.inner.x, p0.xs)
+// combinators
+let ps = [P { inner: In { x: 1 }, xs: [1], n: 1 }]
+let out = ps.map(e => {
+  e.n = 7
+  e.inner.x = 7
+  e
+})
+console.log('combinator:', ps[0].n, ps[0].inner.x, ps[0].xs, out[0].n)
+// let alias
+let a = ps[0]
+a.inner.x = 42
+console.log('alias:', ps[0].inner.x)

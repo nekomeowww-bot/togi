@@ -1,0 +1,4 @@
+import { honest } from 'liar'
+fn pure(s: String) -> Int = honest(s) + 1
+fn main() -> () with Js { console.log(pure('x')) }
+main()

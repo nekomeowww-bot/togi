@@ -1,0 +1,9 @@
+fn k(u: Unknown) -> Int = match u {
+  { a, b } => a + b
+  _ => 0
+}
+fn m(u: Unknown) -> Int = match u {
+  Ok(v) => v
+  _ => 0
+}
+console.log(k({ a: 'x', b: 'y' }), m({ ok: true, value: 's' }))

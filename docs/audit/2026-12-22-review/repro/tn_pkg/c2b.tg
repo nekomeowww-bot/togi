@@ -1,0 +1,5 @@
+effect Abort { ctl abort(reason: String) -> Never }
+import { take, each, eachP, api, mk, Foo, anyv, callIt } from 'libpkg'
+struct S { cb: fn(Int) -> Int with Abort }
+let s = S { cb: x => Abort::abort('x') }
+anyv(s)

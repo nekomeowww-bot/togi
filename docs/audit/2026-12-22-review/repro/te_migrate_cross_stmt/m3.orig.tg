@@ -1,0 +1,4 @@
+fn f(foo: Opt, bar: Int) -> Int {
+  bar
+  (foo).unwrap()
+}

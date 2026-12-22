@@ -1,0 +1,3 @@
+#[requires(Math.random() < 0.5)]
+#[ensures(result == Math.random())]
+export fn f(n: Int) -> Number = 1

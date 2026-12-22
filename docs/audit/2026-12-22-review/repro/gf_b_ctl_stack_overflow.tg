@@ -1,0 +1,10 @@
+effect Ask {
+  ctl ask() -> Int
+}
+fn count(n: Int) -> Int with Ask {
+  let mut s = 0
+  for _ in 0..n { s += ask() }
+  s
+}
+console.log(handle count(1000) { ask() => resume(1) })
+console.log(handle count(100000) { ask() => resume(1) })

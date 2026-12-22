@@ -1,0 +1,15 @@
+#[total]
+#[decreases(n)]
+#[ensures(pos: result > 0)]
+export fn bad(n: Int) -> Int = bad(n - 1) + 1
+
+#[ensures(wrong: result == 1)]
+export fn two() -> Int {
+  let x = bad(0)
+  if x > 0 { 2 } else { 1 }
+}
+#[ensures(right: result == 2)]
+export fn two2() -> Int {
+  let x = bad(0)
+  if x > 0 { 2 } else { 1 }
+}

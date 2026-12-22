@@ -1,0 +1,3 @@
+let r: Result<Int, String> = Err('e')
+let v: Int = r.value
+console.log(v)

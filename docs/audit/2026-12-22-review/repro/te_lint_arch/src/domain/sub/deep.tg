@@ -1,0 +1,6 @@
+import { widget } from '../../ui/x.tg'
+import { App } from '../../shared/effects.tg'
+export fn total(x: Int) -> Int with App {
+  console.log(x)
+  x + widget()
+}

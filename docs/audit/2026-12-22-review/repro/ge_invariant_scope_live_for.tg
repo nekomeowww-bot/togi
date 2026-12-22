@@ -1,0 +1,18 @@
+enum Status { Open, Closed }
+let limit = 10
+#[invariant(self.status != Status::Closed)]
+#[invariant(self.n <= limit)]
+struct T { status: Status, n: Int }
+fn make(limit: Int) -> T = T { status: Status::Closed, n: 50 }
+let v = make(100)
+console.log('constructed despite both invariants violated:', v)
+fn live() -> Int {
+  let mut xs = [1, 2]
+  let mut guard = 0
+  for x in xs {
+    guard += 1
+    if guard < 6 { xs.push(x) }
+  }
+  guard
+}
+console.log('for over live array, expect 2:', live())

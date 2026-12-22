@@ -1,0 +1,6 @@
+struct S { g: fn(JsArray<Int>) -> Array<Int> }
+fn S::run(self, a: JsArray<Int>) -> Array<Int> = self.g(a)
+fn f(a: JsArray<Int>) -> Array<Int> {
+  let s = S { g: unsafe { Array::fromJsUnchecked } }
+  s.run(a)
+}

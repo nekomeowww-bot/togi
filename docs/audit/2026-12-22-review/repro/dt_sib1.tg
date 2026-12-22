@@ -1,0 +1,6 @@
+import { f, g } from './sub/util.js'
+fn main() -> () with Js {
+  let n: Int = f()
+  console.log(n + 1)
+}
+main()

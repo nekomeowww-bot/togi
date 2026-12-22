@@ -1,0 +1,6 @@
+import { Point, one, uno, Log } from './b.tg'
+import { one as Point2 } from './p.tg'
+let p = Point { x: 1, y: 2 }
+fn hello() -> () with Log = Log::log('hi')
+handle hello() { log(m) => console.log(m), }
+console.log(p, one(), uno(), Point2())

@@ -1,0 +1,14 @@
+#[requires(n >= 0)]
+export fn half(n: Int) -> Int = n * 2
+
+#[requires(n >= -5000)]
+#[ensures(result >= 0)]
+export fn buggy(n: Int) -> Int = half(n - 1)
+
+#[ensures(result == 'ok')]
+export fn messageBug(n: Int) -> String {
+  if n < 100 {
+    panic('contract violation: requires nothing really')
+  }
+  'ok'
+}

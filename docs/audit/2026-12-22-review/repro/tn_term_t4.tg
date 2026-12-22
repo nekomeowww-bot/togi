@@ -1,0 +1,5 @@
+#[total]
+export fn f(n: Int) -> Int {
+  while true { }
+  n
+}

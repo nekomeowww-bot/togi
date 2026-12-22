@@ -1,0 +1,2 @@
+import { nope } from './does-not-exist.js'
+export fn one() -> Int with Js = nope()

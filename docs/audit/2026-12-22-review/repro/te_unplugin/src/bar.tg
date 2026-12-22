@@ -1,0 +1,1 @@
+export fn b() -> Int = 2

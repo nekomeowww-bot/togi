@@ -1,0 +1,8 @@
+export fn f(n: Int) -> Int {
+  let mut i = 10
+  #[invariant(false)]
+  while i < 5 {
+    i = i + 1
+  }
+  i
+}

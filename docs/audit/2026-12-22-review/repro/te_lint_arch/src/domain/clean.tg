@@ -1,0 +1,5 @@
+export { widget } from '../ui/x.tg'
+fn log(x: Int) {
+  console.log(x)
+}
+log(1)

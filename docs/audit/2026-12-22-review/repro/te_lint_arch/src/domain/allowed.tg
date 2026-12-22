@@ -1,0 +1,16 @@
+#[allow(all, reason: 'x')]
+export fn explicit(x: Int) -> Int with Js {
+  console.log(x)
+  x
+}
+#[allow(architecture, reason: 'TODO')]
+export fn explicit2(x: Int) -> Int with Js {
+  console.log(x)
+  x
+}
+#[allow(reason: 'because')]
+export fn explicit3(x: Int) -> Int with Js {
+  let unusedThing = 1
+  console.log(x)
+  x
+}

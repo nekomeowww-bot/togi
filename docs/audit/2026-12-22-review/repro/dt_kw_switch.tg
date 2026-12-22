@@ -1,0 +1,6 @@
+import { takeStrs } from 'fake'
+fn main() -> () with Js {
+  let switch = 5
+  takeStrs(switch)
+}
+main()

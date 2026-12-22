@@ -1,0 +1,6 @@
+fn parse(s: String) -> Unknown with Js = JSON.parse(s)
+let payload = parse('"a"')
+let names = []
+fn get() -> Int = payload
+fn first() -> String = names
+console.log(get() + 1, first())

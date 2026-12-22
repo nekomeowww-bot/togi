@@ -1,0 +1,9 @@
+#[test]
+fn lateThrow() with Js {
+  setTimeout(() => panic('late failure'), 0)
+}
+
+#[test]
+fn floatingRejection() with Js {
+  Promise.reject('boom')
+}

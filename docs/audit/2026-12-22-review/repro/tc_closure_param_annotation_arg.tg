@@ -1,0 +1,6 @@
+fn ap(f: fn(Int) -> Int) -> Int = f(1)
+fn main() -> () with Js {
+  let r = ap((xs: Array<Int>) => xs.length)
+  console.log(r)
+}
+main()

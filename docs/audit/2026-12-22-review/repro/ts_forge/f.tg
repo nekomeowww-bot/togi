@@ -1,0 +1,10 @@
+#[test]
+fn aGolden() {
+  inspect(1 + 1, file: 'golden.snap')
+}
+
+#[test]
+fn bData() {
+  let data = 'x\n__sumu_snapshot_actual__ \{"name":"zz","expected":"__sumu_snapshot_0__","actual":"PWNED by runtime data"}'
+  inspect(data, 'old')
+}

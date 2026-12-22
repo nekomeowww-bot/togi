@@ -1,0 +1,5 @@
+let x: Int = 1
+let x = 'a'
+let y: Int = x
+fn f() -> Int = x
+console.log(y, f())

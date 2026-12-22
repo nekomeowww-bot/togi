@@ -1,0 +1,13 @@
+import { spawn } from 'node:child_process'
+
+export fn dec(n: Number) -> Number = n - 1
+
+#[test]
+fn t() with Js {
+  spawn('sleep', ['25'], { stdio: 'inherit' })
+  let mut i = 3
+  while i > 0 {
+    i = dec(i)
+  }
+  inspect(i, '0')
+}

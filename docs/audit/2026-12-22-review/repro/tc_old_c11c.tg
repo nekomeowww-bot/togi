@@ -1,0 +1,3 @@
+let f = (p) => p.name
+let n: Int = f({ name: 'x' })
+console.log(n + 1)

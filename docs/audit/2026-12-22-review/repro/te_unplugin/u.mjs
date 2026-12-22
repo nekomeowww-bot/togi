@@ -1,0 +1,10 @@
+import { register } from 'node:module'; register('./loader.mjs', import.meta.url);
+const { togiPlugin } = await import('packages/unplugin/src/plugin.ts');
+const here = import.meta.dirname; const p = togiPlugin({ togiBin: 'bin/togi' });
+console.log('vite root-relative /src/foo.tg ->', p.resolveId('/src/foo.tg', here + '/index.html'));
+console.log('emitted ./foo.js with stale foo.js present ->', p.resolveId('./foo.js', here + '/src/main.tg'));
+console.log('emitted ./bar.js (no bar.js) ->', p.resolveId('./bar.js', here + '/src/main.tg'));
+console.log('virtual id \\0virtual:x.tg ->', (() => { try { return p.load('\0virtual:x.tg'); } catch (e) { return 'THROWS ' + e.code; } })());
+console.log('query ?raw ->', (() => { try { return typeof p.load(here + '/src/bar.tg?raw').code; } catch (e) { return 'THROWS ' + e.code; } })());
+console.log('/@fs/ id outside root ->', (() => { try { return p.load('/@fs' + here + '/../unp/src/bar.tg').code.slice(0, 40); } catch (e) { return 'THROWS ' + e.code; } })());
+const calls = []; p.handleHotUpdate({ file: here + '/src/bar.tg', modules: ['modBar'], timestamp: 0, server: { moduleGraph: { getModulesByFile: () => new Set(['modBar']), invalidateModule: m => calls.push(m) } } }); console.log('HMR invalidated:', calls);

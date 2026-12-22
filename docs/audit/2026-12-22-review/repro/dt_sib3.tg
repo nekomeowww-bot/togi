@@ -1,0 +1,6 @@
+import { h } from './util2.js'
+fn main() -> () with Js {
+  let n: Int = h()
+  console.log(n + 1)
+}
+main()

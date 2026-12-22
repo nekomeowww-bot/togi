@@ -1,0 +1,2 @@
+import { buggy } from './ts_contract_nested.tg'
+console.log(buggy(0))

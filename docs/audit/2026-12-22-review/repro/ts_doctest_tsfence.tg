@@ -1,0 +1,33 @@
+/**
+ * Adds.
+ * @example
+ * inspect(add(1, 2), '999')
+ */
+export fn add(a: Int, b: Int) -> Int = a + b
+
+/**
+ * @example
+ * add(1, 2) // => 999
+ * ```
+ * inspect(add(1, 2), '3')
+ * ```
+ */
+export fn add2(a: Int, b: Int) -> Int = a + b
+
+/** @example add(1, 2) == 999 */
+export fn add3(a: Int, b: Int) -> Int = a + b
+
+/** @example inspect(add(1, 2), '999') — wrong on purpose */
+export fn add4(a: Int, b: Int) -> Int = a + b
+
+struct P { n: Int }
+/** @example inspect(P { n: 1 }.double(), '999') */
+fn P::double(self) -> Int = self.n * 2
+
+/**
+ * @example
+ * ```ts
+ * const x: number = add(1, 2)
+ * ```
+ */
+export fn add5(a: Int, b: Int) -> Int = a + b

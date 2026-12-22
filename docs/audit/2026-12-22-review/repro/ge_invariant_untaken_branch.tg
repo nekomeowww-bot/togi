@@ -1,0 +1,8 @@
+#[invariant(self.n > 0)]
+struct Pos { n: Int }
+fn mk(n: Int) -> Option<Pos> = if n > 0 { Some(Pos { n }) } else { None }
+fn mk2(n: Int) -> Pos = if n > 0 { Pos { n } } else { Pos { n: 1 } }
+fn ok(n: Int) -> Bool = n > 0 && Pos { n }.n == n
+console.log(mk2(-5).n)
+console.log(ok(-5))
+console.log(mk(-5))

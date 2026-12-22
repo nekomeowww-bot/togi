@@ -1,0 +1,14 @@
+fn side(label: String, value: Int) -> Int {
+  console.log(label)
+  value
+}
+fn pick(o: Option<Int>) -> Int {
+  let r = side('a', 1) + match o { Some(v) => side('b', v), None => side('c', 0) }
+  r
+}
+console.log(pick(Some(2)))
+let xs = [side('x1', 1), if side('x2', 2) > 1 { side('x3', 3) } else { 4 }, side('x4', 5)]
+console.log(xs)
+let rec = { a: side('r1', 1), b: match xs[0] { 1 => side('r2', 2), _ => 3 } }
+console.log(rec)
+console.log('{side('t1', 1)} {if side('t2', 2) > 1 { side('t3', 3) } else { 4 }}')

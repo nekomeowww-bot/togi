@@ -1,0 +1,31 @@
+effect Ask {
+  ctl ask() -> Int
+}
+enum T { A, B(Int) }
+fn c(t: T, flag: Bool) -> Int with Ask + Js {
+  let mut i = 0
+  let mut acc = 0
+  while i < ask() {
+    i += 1
+    acc += match t {
+      A => ask(),
+      B(n) => n + ask(),
+    }
+  }
+  let short = flag && ask() > 100
+  let o: Option<Int> = if flag { Some(ask()) } else { None }
+  let f = (k: Int) => k + ask()
+  let fs = [f, f]
+  for g in fs {
+    acc += g(1)
+  }
+  console.log(short, o, '{acc} {ask()}')
+  acc
+}
+let mut calls = 0
+console.log(handle c(T::B(1), false) {
+  ask() => {
+    calls += 1
+    resume(3)
+  }
+}, calls)

@@ -1,0 +1,8 @@
+#[derive(Decode, Encode, Eq, Inspect)]
+export struct U { id: Int, tags: Array<Int>, s: Set<Int>, name: Option<String>, pair: (Int, Int) }
+#[derive(Decode, Encode, Eq, Inspect)]
+export enum Sh { Circle { radius: Number }, Wrap(Int), Empty }
+#[derive(Decode, Encode)]
+export struct Deep { o: Option<Option<Int>>, r: Result<Int, String>, m: Map<String, Int> }
+#[derive(Decode)]
+export struct Tree { kids: Array<Tree> }

@@ -1,0 +1,2 @@
+import * as aa from 'aa'
+export fn go() -> Int with Js = [aa][0].secret()

@@ -1,0 +1,11 @@
+export type NonNeg = Int where 0 <= self
+
+#[derive(Arbitrary)]
+export struct Acct { balance: NonNeg, name: String }
+
+#[test]
+fn refinedParam(n: NonNeg) -> Bool = n >= 0
+
+#[test]
+fn refinedField(a: Acct) -> Bool = a.balance >= 0
+

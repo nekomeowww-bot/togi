@@ -1,0 +1,5 @@
+export struct S { x: Int, x: String }
+export enum E { A, A(Int) }
+export fn gen<T, T>(a: T) -> T = a
+export fn mk() -> S = S { x: 1 }
+console.log(mk())

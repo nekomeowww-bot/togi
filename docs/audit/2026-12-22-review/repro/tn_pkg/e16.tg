@@ -1,0 +1,2 @@
+import { secret } from './e8.tg'
+export fn go() -> Int with Js = secret()

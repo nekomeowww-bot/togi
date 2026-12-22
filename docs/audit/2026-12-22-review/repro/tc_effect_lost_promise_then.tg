@@ -1,0 +1,6 @@
+effect Log { fn log(m: String) -> () }
+export fn a(p: Promise<Int>) -> Promise<Int> with Js = p.then(x => {
+  log('then')
+  x
+})
+a(Promise.resolve(1))

@@ -1,0 +1,11 @@
+#[derive(Eq)]
+struct P { x: Option<Int> }
+let a: Option<Option<P>> = Some(None)
+let b: Option<Option<P>> = Some(Some(P { x: None }))
+console.log('some-none vs some-some:', a == b)
+let s1 = new Set([P { x: Some(1) }, P { x: Some(1) }])
+let s2 = new Set([P { x: Some(1) }, P { x: Some(2) }])
+console.log('set sym:', s1 == s2, s2 == s1)
+let u1: Int | Array<Int> = [1]
+let u2: Int | Array<Int> = [1]
+console.log('union:', u1 == u2)

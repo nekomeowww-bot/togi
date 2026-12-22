@@ -1,0 +1,7 @@
+effect Log { fn log(m: String) -> () }
+fn schedule() -> () with Js {
+  setTimeout(() => log('tick'), 10)
+  ()
+}
+fn main() -> () with Js { schedule() }
+main()

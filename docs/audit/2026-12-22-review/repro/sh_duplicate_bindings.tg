@@ -1,0 +1,11 @@
+fn h(p: (Int, Int)) -> Int = match p {
+  (a, a) => a,
+}
+fn k(a: Int, a: Int) -> Int = a
+struct S { x: Int, x: String }
+enum E { A, A }
+fn dup() -> Int = 1
+type T = Int
+fn m(s: S) -> Int = match s { S { x, x } => x }
+let c = (x: Int, x: Int) => x
+console.log(h((1, 2)), k(1, 2), dup())

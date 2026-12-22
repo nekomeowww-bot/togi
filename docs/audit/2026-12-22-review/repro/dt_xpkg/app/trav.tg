@@ -1,0 +1,6 @@
+import { leak } from 'trav'
+fn main() -> () with Js {
+  let s: String = leak('x')
+  console.log(s)
+}
+main()

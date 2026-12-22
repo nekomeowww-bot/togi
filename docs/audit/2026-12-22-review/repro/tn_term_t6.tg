@@ -1,0 +1,5 @@
+#[total]
+export fn f(n: Int) -> Int {
+  fn h(m: Int) -> Int = f(m)
+  h(n)
+}

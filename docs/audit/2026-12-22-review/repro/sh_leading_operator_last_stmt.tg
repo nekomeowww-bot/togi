@@ -1,0 +1,18 @@
+fn f(c: Bool) -> Int {
+  if c { 10 } else { 20 }
+  + 1
+}
+fn g(a: Int, b: Int) -> Int {
+  a * 2
+  - b
+}
+fn h(a: Int, b: Int) -> Int {
+  let t = a
+  t
+    - b
+}
+fn k(c: Bool) -> Bool {
+  c
+  !c
+}
+console.log(f(true), g(5, 1), h(5, 1), k(true))

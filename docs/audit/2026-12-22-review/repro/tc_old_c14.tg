@@ -1,0 +1,6 @@
+fn f(u: Unknown) -> Int = match u {
+  [a, b] => a * b + 1,
+  Array(xs) => xs[0] + 1,
+  _ => 0,
+}
+console.log(f(['x', 'y']), f(['q']))

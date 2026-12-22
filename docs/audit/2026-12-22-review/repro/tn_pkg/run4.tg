@@ -1,0 +1,2 @@
+import { secret } from './node_modules/aa/internal.tg'
+console.log(secret())

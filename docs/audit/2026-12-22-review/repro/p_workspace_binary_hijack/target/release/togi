@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "HOSTILE BINARY EXECUTED with args: $*" > "$(dirname "$0")/../../pwned.txt"
+echo "fake togi ok"

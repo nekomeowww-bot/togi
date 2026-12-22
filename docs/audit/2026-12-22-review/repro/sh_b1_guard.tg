@@ -1,0 +1,5 @@
+fn size(n: Int, limit: Int) -> String = match n {
+  v if v > limit => 'big',
+  _ => 'small',
+}
+console.log(size(3, 1))

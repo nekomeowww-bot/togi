@@ -1,0 +1,3 @@
+#[total]
+#[decreases(n)]
+export fn f(n: Int, k: Int) -> Int = if n <= 0 { 0 } else { f(n - k, k) }

@@ -1,0 +1,2 @@
+import { something } from '../node_modules/@togi-lang/std/dist/index.js'
+export fn one() -> Int with Js = something()

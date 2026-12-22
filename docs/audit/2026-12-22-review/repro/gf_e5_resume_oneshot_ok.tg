@@ -1,0 +1,44 @@
+effect Ask {
+  ctl ask() -> Int
+}
+fn comp() -> Int with Ask + Js {
+  let a = ask()
+  let b = ask()
+  console.log('comp', a, b)
+  a + b
+}
+fn twiceR() -> Int = handle comp() {
+  ask() => resume(1) + resume(2)
+}
+console.log(twiceR().try)
+// resume stored, called later
+fn stored() -> Int {
+  let mut ks: Array<fn(Int) -> Int> = []
+  let r = handle comp() {
+    ask() => {
+      ks.push(resume)
+      -1
+    }
+  }
+  console.log('aborted', r)
+  ks[0](5).try |> console.log
+  r
+}
+console.log(stored().try)
+// zero-shot in loop
+fn loopAbort() -> Int {
+  let mut total = 0
+  for i in 0..3 {
+    total += handle comp() { ask() => i }
+  }
+  total
+}
+console.log(loopAbort())
+// clause throws after resume
+fn thrower() -> Int = handle comp() {
+  ask() => {
+    let r = resume(1)
+    panic('after {r}')
+  }
+}
+console.log(thrower().try)

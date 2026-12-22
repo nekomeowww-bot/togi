@@ -1,0 +1,3 @@
+effect Log { fn log(m: String) -> () }
+fn f() -> () with Log { log('x') }
+handle f() { log(m: Int) => console.log(m + 1) }

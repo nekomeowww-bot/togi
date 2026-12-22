@@ -1,0 +1,17 @@
+#[derive(Decode, Encode)]
+struct R { r: Result<Int, String> }
+let ok = R::decode(JSON.parse(r'{"r": {"ok": true, "value": 1}}'))
+console.log(ok)
+match ok {
+  Ok(v) => match v.r {
+    Ok(n) => console.log('inner ok', n),
+    Err(e) => console.log('inner err', e),
+  },
+  Err(e) => console.log('decode failed', e),
+}
+let bad = R::decode(JSON.parse(r'{"r": {"ok": false, "error": "boom"}}'))
+console.log(bad)
+let rt = R::decode(R::encode(R { r: Err('boom') }))
+console.log(rt)
+console.log(decode::<Result<Int, String>>(JSON.parse(r'{"ok": true, "value": 5}')))
+console.log(decode::<Array<Result<Int, String>>>(JSON.parse(r'[{"ok": true, "value": 5}, {"ok": false, "error": "e"}]')))

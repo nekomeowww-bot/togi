@@ -1,0 +1,5 @@
+fn A(props: { t: String }) -> Jsx = <b data-x="1" aria-label='a{props.t}'>{props.t}&nbsp;&copy;&amp; {'}'} </b>
+fn B() -> Jsx = <><A t="x" /><div>
+  text with ' quote and // not comment and /* x */
+</div></>
+console.log(JSON.stringify(B()))

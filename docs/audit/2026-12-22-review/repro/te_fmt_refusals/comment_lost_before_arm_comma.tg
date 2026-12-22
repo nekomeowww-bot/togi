@@ -1,0 +1,6 @@
+fn f(a: Int, b: Int) -> Int = match a {
+  1 => a
+  /* lead */ , 2 => b // t
+  // own line
+  , _ => 0
+}

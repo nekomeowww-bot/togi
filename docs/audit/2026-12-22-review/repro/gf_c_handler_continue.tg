@@ -1,0 +1,18 @@
+effect Ask {
+  fn ask() -> Int
+}
+fn compute() -> Int with Ask = ask() + 1
+fn run() -> Int {
+  let mut total = 0
+  for i in 0..3 {
+    let n = handle compute() {
+      ask() => {
+        if i == 1 { continue }
+        5
+      }
+    }
+    total += n
+  }
+  total
+}
+console.log(run())

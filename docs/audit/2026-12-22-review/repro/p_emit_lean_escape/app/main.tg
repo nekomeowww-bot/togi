@@ -1,0 +1,4 @@
+import { clamp } from '../lib/util.tg'
+
+#[ensures(ok: result >= 0)]
+export fn pos(value: Int) -> Int = clamp(value, 0, 10)

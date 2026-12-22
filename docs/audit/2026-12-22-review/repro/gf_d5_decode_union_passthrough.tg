@@ -1,0 +1,2 @@
+console.log(decode::<'a' | 'b'>(JSON.parse(r'42')))
+console.log(decode::<Int | String>(JSON.parse(r'true')))
