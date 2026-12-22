@@ -310,9 +310,14 @@ impl Checker<'_> {
     self.push_tracked_scope();
     let bind_before = self.bindings.len();
     self.bind_pattern(pattern, elem.clone());
-    // #47: elements that do not match the pattern would bind
-    // garbage (`for Some(x) in [Some(1), None]` prints `NaN`).
-    self.check_irrefutable(pattern, &elem, "for");
+    // #47: an element that does not match a *constructor* pattern
+    // would bind garbage (`for Some(x) in [Some(1), None]` prints
+    // `NaN` for the `None` element). Array/tuple destructuring
+    // patterns stay legal (a documented corpus feature,
+    // `for [key, value] in pairs`), matching `let` semantics.
+    if self.pattern_has_constructor(pattern, 0) {
+      self.check_irrefutable(pattern, &elem, "for");
+    }
     self.apply_pattern_facts(
       pattern,
       &elem_entries,

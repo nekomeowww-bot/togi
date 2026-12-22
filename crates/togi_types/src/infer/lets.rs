@@ -85,11 +85,12 @@ impl Checker<'_> {
     );
     if self.param_patterns.contains(&pattern) {
       self.check_refutable_parameter(pattern, &subject);
-    } else if else_block.is_none() {
-      // #47: a plain `let` pattern must match every value; a
-      // refutable one needs `let … else` or `match`.
-      self.check_irrefutable(pattern, &subject, "let");
     }
+    // No irrefutability check for a plain `let` (#47): docs require
+    // it only of parameters, and destructuring `let`s (array
+    // patterns included) are a documented feature whose mismatch
+    // binds like JS destructuring. A refutable `let` that must not
+    // fall through uses `let … else` above.
   }
 
   /// Whether expression `id` cannot complete normally (#47):

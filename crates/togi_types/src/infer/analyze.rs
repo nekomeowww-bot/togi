@@ -98,7 +98,12 @@ impl Checker<'_> {
     // coverage analysis below reports it as non-exhaustive with
     // the `_` witness, instead of passing check and throwing
     // `non-exhaustive match` at runtime. (A `Never` subject was
-    // handled above and stays vacuously exhaustive.)
+    // handled above and stays vacuously exhaustive.) A bracceless
+    // fragment (`let x = match y`, a syntax error already) has no
+    // `{` in its source range: leave it to the syntax diagnostic.
+    if arms.is_empty() && !self.match_has_braces(match_id) {
+      return;
+    }
     let pats: Vec<Pat> = arms
       .iter()
       .map(|arm| self.normalize_pattern(arm.pattern, &subject, 0))
@@ -181,6 +186,51 @@ impl Checker<'_> {
         IssueAt::Expr(match_id),
       ));
     }
+  }
+
+  /// Whether `pattern` contains a constructor (variant/struct
+  /// `PathVariant` or record) sub-pattern (#47 for-loop check): the
+  /// refutable shapes whose mismatch binds garbage, as opposed to
+  /// array/tuple destructuring.
+  pub(super) fn pattern_has_constructor(&self, pattern: PatternId, depth: usize) -> bool {
+    if depth > 64 {
+      return false;
+    }
+    match self.body.patterns.get(pattern.index()) {
+      Some(togi_hir::Pattern::PathVariant { .. } | togi_hir::Pattern::Record { .. }) => true,
+      Some(togi_hir::Pattern::Tuple(subs)) => subs
+        .iter()
+        .any(|sub| self.pattern_has_constructor(*sub, depth + 1)),
+      Some(togi_hir::Pattern::Array(elems)) => elems.iter().any(|elem| match elem {
+        togi_hir::ArrayPatternElement::Pattern(sub)
+        | togi_hir::ArrayPatternElement::Rest(Some(sub)) =>
+          self.pattern_has_constructor(*sub, depth + 1),
+        togi_hir::ArrayPatternElement::Rest(None) => false,
+      }),
+      Some(togi_hir::Pattern::Or(alts)) => alts
+        .iter()
+        .any(|alt| self.pattern_has_constructor(*alt, depth + 1)),
+      Some(togi_hir::Pattern::Range { start, end, .. }) =>
+        self.pattern_has_constructor(*start, depth + 1)
+          || self.pattern_has_constructor(*end, depth + 1),
+      _ => false,
+    }
+  }
+
+  /// Whether the `match` expression at `match_id` was written with
+  /// braces (`match x { }`) as opposed to a bracceless fragment a
+  /// syntax error already covers (`let x = match y`).
+  fn match_has_braces(&self, match_id: ExprId) -> bool {
+    let with = togi_hir::function_body_with_source_map(self.db, self.file, self.item_id);
+    let Some(range) = with.source_map.expr_ranges.get(match_id.index()) else {
+      return false;
+    };
+    let text = self.file.text(self.db);
+    let start = u32::from(range.start()) as usize;
+    let end = u32::from(range.end()) as usize;
+    text
+      .get(start .. end)
+      .is_some_and(|slice| slice.contains('{'))
   }
 
   /// The constructor information `target`'s fields carry in this
