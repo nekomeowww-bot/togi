@@ -67,10 +67,17 @@ use super::edit::Edit;
 
 /// Edits rewriting each unshadowed plain-name call to a `@deprecated`
 /// free function declared (with a resolvable replacement) in this file.
+///
+/// A call lexically inside any function on the callee's replacement
+/// chain (the deprecated name through each intermediate to the final
+/// replacement) is never rewritten: inside the replacement's own body
+/// the rewrite would make it call itself (`newFn` forwarding to
+/// `oldFn` becoming `newFn = newFn(x)`), and inside an intermediate
+/// chain member it would rebind that member's implementation.
 pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> {
   let parsed = togi_syntax::parse(source, kind);
   let root = parsed.syntax();
-  let replacements = collect_replacements(&root);
+  let (replacements, chains) = collect_replacements_with_chains(&root);
   if replacements.is_empty() {
     return Vec::new();
   }
@@ -80,7 +87,7 @@ pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> 
     if node.kind() != TogiSyntaxKind::TOGI_CALL_EXPRESSION {
       continue;
     }
-    let Some(call) = TogiCallExpression::cast(node) else {
+    let Some(call) = TogiCallExpression::cast(node.clone()) else {
       continue;
     };
     let Ok(callee) = call.callee() else {
@@ -122,6 +129,14 @@ pub fn deprecated_replacements_edits(source: &str, kind: FileKind) -> Vec<Edit> 
       .and_then(|head| head.split('.').next())
       .unwrap_or("");
     if binding_name.is_empty() || is_shadowed(binding_name, range, &bindings) {
+      continue;
+    }
+    // Inside any fn on this callee's replacement chain the rewrite
+    // would self-apply or rebind the chain member's own body.
+    if chains
+      .get(&callee_name)
+      .is_some_and(|chain| enclosing_fn_names(&node).iter().any(|n| chain.contains(n)))
+    {
       continue;
     }
     edits.push(Edit {
@@ -580,8 +595,18 @@ fn entry_candidates(rel: &str) -> Vec<String> {
 /// does a nested (block-local) `fn`'s: its scope is its enclosing
 /// block, so using its tag file-globally would rewrite sibling calls
 /// to a same-named import or top-level declaration. Chains are
-/// resolved transitively (see `resolve_chains`).
+/// resolved transitively (see `resolve_chains_with_paths`).
 fn collect_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
+  collect_replacements_with_chains(root).0
+}
+
+/// [`collect_replacements`] plus, per deprecated name, its full
+/// replacement chain (`oldFn`, each intermediate, final replacement)
+/// for the self-application guard in
+/// [`deprecated_replacements_edits`].
+fn collect_replacements_with_chains(
+  root: &TogiSyntaxNode,
+) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
   let known_names = collect_known_names(root);
   let qualified_heads = collect_qualified_heads(root);
   let mut replacements: BTreeMap<String, String> = BTreeMap::new();
@@ -611,7 +636,7 @@ fn collect_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
       replacements.insert(fn_name, replacement);
     }
   }
-  resolve_chains(&replacements)
+  resolve_chains_with_paths(&replacements)
 }
 
 /// Follows replacement chains to their fixed point within one run:
@@ -622,8 +647,11 @@ fn collect_replacements(root: &TogiSyntaxNode) -> BTreeMap<String, String> {
 /// (`A -> B -> A`) has no fixed point: every name whose resolution
 /// enters the cycle is dropped, so cycle members never rewrite (and
 /// the walk always terminates).
-fn resolve_chains(replacements: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+fn resolve_chains_with_paths(
+  replacements: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
   let mut resolved: BTreeMap<String, String> = BTreeMap::new();
+  let mut chains: BTreeMap<String, Vec<String>> = BTreeMap::new();
   for name in replacements.keys() {
     let mut path: Vec<&String> = Vec::new();
     let mut current: &String = name;
@@ -641,9 +669,10 @@ fn resolve_chains(replacements: &BTreeMap<String, String>) -> BTreeMap<String, S
       && target != *name
     {
       resolved.insert(name.clone(), target);
+      chains.insert(name.clone(), path.iter().map(|part| (*part).clone()).collect());
     }
   }
-  resolved
+  (resolved, chains)
 }
 
 /// The text of `decl`'s `@deprecated` tag (last one wins, with
@@ -1230,6 +1259,21 @@ fn nested_fn_binding(node: &TogiSyntaxNode) -> Option<(String, TextRange)> {
   }
   let name = name_info(&decl.name().ok()?).0;
   (!name.is_empty()).then(|| (name, parent_scope_range(node)))
+}
+
+/// The names of every `fn` declaration enclosing `node` (outermost
+/// last), following parent ancestors past nested closures/blocks.
+fn enclosing_fn_names(node: &TogiSyntaxNode) -> Vec<String> {
+  let mut names = Vec::new();
+  for ancestor in parent_ancestors(node) {
+    if ancestor.kind() == TogiSyntaxKind::TOGI_FN_DECLARATION
+      && let Some(decl) = TogiFnDeclaration::cast(ancestor)
+      && let Ok(name) = decl.name()
+    {
+      names.push(name_info(&name).0);
+    }
+  }
+  names
 }
 
 /// Whether `node` is a `fn` declaration nested inside a block,

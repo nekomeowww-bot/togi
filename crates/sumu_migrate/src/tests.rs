@@ -355,6 +355,50 @@ fn deprecated_replacements_leave_cycles_alone() {
   assert!(!result.changed, "{}", result.output);
 }
 
+#[test]
+fn deprecated_replacements_skip_calls_inside_the_replacement_chain() {
+  // The replacement fn's own body must not be rewritten to call
+  // itself (`newFn = newFn(x)` is silent infinite recursion): a call
+  // lexically inside any fn on the callee's replacement chain
+  // (deprecated name through its fixed point) stays, while plain
+  // sites outside the chain still rewrite.
+  let source = "/** @deprecated use newFn instead */\n\
+                export fn oldFn(x: Int) -> Int = x + 1\n\
+                /** New. */\n\
+                export fn newFn(x: Int) -> Int = oldFn(x)\n\
+                export fn useIt() -> Int = oldFn(1)\n";
+  let result =
+    apply_migration("deprecated-replacements", source, FileKind::Tg).expect("known migration");
+  assert_eq!(result.edits, 1, "{}", result.output);
+  assert!(
+    result.output.contains("fn newFn(x: Int) -> Int = oldFn(x)"),
+    "{}",
+    result.output
+  );
+  assert!(result.output.contains("= newFn(1)"), "{}", result.output);
+
+  // Chain `aFn -> bFn -> cFn`: a call to `aFn` inside `bFn` (a chain
+  // member) stays; sites outside the chain jump straight to `cFn`.
+  let chained = "/** @deprecated use bFn instead */\n\
+                 export fn aFn(x: Int) -> Int = x\n\
+                 /** @deprecated use cFn instead */\n\
+                 export fn bFn(x: Int) -> Int = aFn(x)\n\
+                 export fn cFn(x: Int) -> Int = x\n\
+                 export fn useIt() -> Int = aFn(1) + bFn(2)\n";
+  let result =
+    apply_migration("deprecated-replacements", chained, FileKind::Tg).expect("known migration");
+  assert!(
+    result.output.contains("fn bFn(x: Int) -> Int = aFn(x)"),
+    "{}",
+    result.output
+  );
+  assert!(
+    result.output.contains("= cFn(1) + cFn(2)"),
+    "{}",
+    result.output
+  );
+}
+
 fn package_pair(declaring: &str, caller: &str) -> (String, String) {
   let sources = [
     (
