@@ -25,6 +25,13 @@ impl Checker<'_> {
   /// (still a variable after binding, `Unknown`/`Extern`, or a
   /// normalized pattern containing an opaque test) are not reported.
   pub(super) fn check_refutable_parameter(&mut self, pattern: PatternId, subject: &Type) {
+    self.check_irrefutable(pattern, subject, "parameter");
+  }
+
+  /// #47: the same irrefutability requirement for a `for` element
+  /// pattern or a plain `let` pattern (a refutable `let` needs an
+  /// `else` block; see `check_refutable_parameter`).
+  pub(super) fn check_irrefutable(&mut self, pattern: PatternId, subject: &Type, kind: &str) {
     let subject = self.resolve(subject);
     if matches!(
       subject.data(),
@@ -44,9 +51,24 @@ impl Checker<'_> {
       0,
     );
     if useful.is_some() {
+      let message = match kind {
+        "for" => {
+          "refutable `for` pattern: a `for` pattern must match every element of its iterable"
+            .to_owned()
+        },
+        "let" => {
+          "refutable `let` pattern: a `let` pattern must match every value of its type; \
+           use `let … else` or `match` for a pattern that can fail"
+            .to_owned()
+        },
+        _ => {
+          "refutable parameter pattern: a parameter pattern must match every value of its type"
+            .to_owned()
+        },
+      };
       self.issues.push(TypeIssue::new(
         REFUTABLE_PARAMETER_CODE,
-        "refutable parameter pattern: a parameter pattern must match every value of its type",
+        message,
         IssueAt::Pattern(pattern),
       ));
     }

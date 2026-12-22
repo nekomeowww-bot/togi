@@ -309,7 +309,10 @@ impl Checker<'_> {
     let before_loop = self.facts_snapshot();
     self.push_tracked_scope();
     let bind_before = self.bindings.len();
-    self.bind_pattern(pattern, elem);
+    self.bind_pattern(pattern, elem.clone());
+    // #47: elements that do not match the pattern would bind
+    // garbage (`for Some(x) in [Some(1), None]` prints `NaN`).
+    self.check_irrefutable(pattern, &elem, "for");
     self.apply_pattern_facts(
       pattern,
       &elem_entries,

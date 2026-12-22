@@ -91,6 +91,37 @@ fn or_pattern_bindings_must_agree_on_type() {
 }
 
 #[test]
+fn refutable_for_and_let_patterns_are_rejected() {
+  // #47: a `for` element pattern must match every element, and a
+  // plain `let` pattern must match every value of its type (a
+  // refutable `let` needs `else` or `match`).
+  for source in [
+    "let opts: Array<Option<Int>> = [Some(1), None]\nfor Some(x) in opts {\n  console.log(x)\n}\n",
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o\n  x\n}\n",
+    "let xs: Array<Int> = [1]\nfor [x] in [xs] {\n  console.log(x)\n}\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d.contains("togi/refutable-parameter")),
+      "{source}: {diagnostics:?}"
+    );
+  }
+  // Irrefutable patterns (and refutable ones under `let … else`
+  // / `match`) stay legal.
+  for source in [
+    "let opts: Array<Option<Int>> = [Some(1), None]\nfor o in opts {\n  match o { Some(x) => console.log(x), None => console.log(0) }\n}\n",
+    "fn f(o: Option<Int>) -> Int {\n  let Some(x) = o else { return 0 }\n  x\n}\n",
+    "let (a, b) = (1, 'x')\nconsole.log(a, b)\n",
+    "for x in [1, 2] {\n  console.log(x)\n}\n",
+  ] {
+    let diagnostics = check(source);
+    assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+  }
+}
+
+#[test]
 fn unreachable_arm_is_a_warning() {
   let diagnostics = diagnostics_of(
     "fn f(flag: Bool) -> String = match flag {\n  true => 'on'\n  false => 'off'\n  _ => 'other'\n}\n",

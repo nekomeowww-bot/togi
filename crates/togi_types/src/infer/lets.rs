@@ -77,6 +77,10 @@ impl Checker<'_> {
     );
     if self.param_patterns.contains(&pattern) {
       self.check_refutable_parameter(pattern, &subject);
+    } else if else_block.is_none() {
+      // #47: a plain `let` pattern must match every value; a
+      // refutable one needs `let … else` or `match`.
+      self.check_irrefutable(pattern, &subject, "let");
     }
   }
 
