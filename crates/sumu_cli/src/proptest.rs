@@ -913,6 +913,10 @@ pub struct PropTestMeta {
   /// [`prop_shrink_candidates`]); the runner substitutes pool entries
   /// for a failing case's arguments while the failure reproduces.
   shrink: Vec<Vec<PropValue>>,
+  /// Why no cases were generated (an unsupported parameter type):
+  /// the runner prints a visible skip note instead of calling the
+  /// test with `undefined` arguments and reporting vacuous passes.
+  skip_reason: Option<String>,
 }
 
 pub fn collect_property_tests(
@@ -960,6 +964,25 @@ pub fn collect_property_tests(
           togi_hir::Type::Reference { names, .. } if names.len() == 1 && names[0] == "Bool"
         )
       });
+      if let Some((param, _)) = item
+        .params
+        .iter()
+        .zip(&param_types)
+        .find(|(_, ty)| !prop_type_is_supported(ty))
+      {
+        metas.push(PropTestMeta {
+          name: item.name.clone(),
+          returns_bool,
+          cases: Vec::new(),
+          seeds: Vec::new(),
+          shrink: Vec::new(),
+          skip_reason: Some(format!(
+            "unsupported parameter type for `{}` in `{}`",
+            param.name, item.name
+          )),
+        });
+        continue;
+      }
       let cases = prop_cases(&param_types, case_count, &item.name, seed);
       let seeds = case_seeds(&item.name, cases.len(), seed);
       let shrink = param_types.iter().map(prop_shrink_candidates).collect();
@@ -969,6 +992,7 @@ pub fn collect_property_tests(
         cases,
         seeds,
         shrink,
+        skip_reason: None,
       });
     }
   }
@@ -1011,7 +1035,8 @@ fn render_shrink_pools(pools: &[Vec<PropValue>]) -> (String, String) {
 
 /// Renders the property-test metadata as the runner's `propTests`
 /// JavaScript object:
-/// name -> `{bool, cases, displays, seeds, argDisplays, shrink, shrinkDisplays}`.
+/// name -> `{bool, cases, displays, seeds, argDisplays, shrink, shrinkDisplays, skip}`,
+/// where `skip` is `null` for runnable entries and the skip reason otherwise.
 pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
   let mut out = String::from("const propTests = {");
   for (index, meta) in metas.iter().enumerate() {
@@ -1055,9 +1080,13 @@ pub fn render_prop_tests(metas: &[PropTestMeta]) -> String {
       .collect::<Vec<_>>()
       .join(",");
     let (shrink, shrink_displays) = render_shrink_pools(&meta.shrink);
+    let skip = meta
+      .skip_reason
+      .as_ref()
+      .map_or_else(|| "null".to_owned(), |reason| json_string(reason));
     let _ = write!(
       out,
-      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"argDisplays\":[{arg_displays}],\"shrink\":{shrink},\"shrinkDisplays\":{shrink_displays}}}",
+      "{}:{{\"bool\":{},\"cases\":{cases},\"displays\":[{displays}],\"seeds\":[{seeds}],\"argDisplays\":[{arg_displays}],\"shrink\":{shrink},\"shrinkDisplays\":{shrink_displays},\"skip\":{skip}}}",
       json_string(&meta.name),
       meta.returns_bool,
     );
@@ -1268,7 +1297,7 @@ pub fn render_contract_tests(metas: &[ContractTestMeta]) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{PropArgType, prop_shrink_candidates};
+  use super::{PropArgType, PropTestMeta, prop_shrink_candidates, render_prop_tests};
 
   #[test]
   fn shrink_pools_are_smallest_first_and_deduplicated() {
@@ -1293,6 +1322,24 @@ mod tests {
         value.js
       );
     }
+  }
+
+  #[test]
+  fn unsupported_property_test_renders_as_skip_without_cases() {
+    let skipped = PropTestMeta {
+      name: "unsupportedParam".to_owned(),
+      returns_bool: false,
+      cases: Vec::new(),
+      seeds: Vec::new(),
+      shrink: Vec::new(),
+      skip_reason: Some("unsupported parameter type for `p` in `unsupportedParam`".to_owned()),
+    };
+    let rendered = render_prop_tests(&[skipped]);
+    assert!(
+      rendered.contains("\"skip\":\"unsupported parameter type for `p` in `unsupportedParam`\""),
+      "{rendered}"
+    );
+    assert!(rendered.contains("\"cases\":[]"), "{rendered}");
   }
 
   #[test]

@@ -534,6 +534,7 @@ pub fn render_runner(
          const meta = Object.prototype.hasOwnProperty.call(propTests, testName) ? propTests[testName] : null;\n\
          if (meta !== null) {{\n\
            sumuCurrentTest = 'test ' + testName;\n\
+           if (meta.skip !== null && meta.skip !== undefined) {{ if (jsonMode) {{ sumuPushResult({{ name: testName, status: 'skipped', message: meta.skip }}); }} else {{ console.log(`skip ${{testName}}: ${{meta.skip}}`); }} continue; }}\n\
            sumuBeginCapture();\n\
            let caseFailed = false;\n\
            for (let i = 0; i < meta.cases.length; i += 1) {{\n\
