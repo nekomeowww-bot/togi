@@ -540,7 +540,11 @@ console.log(JSON.stringify(wrap(Ok(3))))
 ## `if`
 
 `if` is an expression: it produces a value and can be bound with
-`let`. `else` can sit on the line after the closing `}`.
+`let`. `else` can sit on the line after the closing `}`. Used as a
+value, an `if` needs an `else`: without one the untaken path
+produces `undefined`, not the then-branch value, so the compiler
+rejects it (`togi/type-mismatch`). As a statement, where the value
+is thrown away, no `else` is needed.
 
 ```togi build
 fn sign(x: Int) {
@@ -708,8 +712,14 @@ comes from JavaScript) always needs a catch-all `_` arm. A guarded
 arm (`v if v > 0`) never counts towards covering.
 
 Patterns appear in `let`, `match`, `if let`, `while let`, `let ...
-else`, and `for`. A `mut` name in a pattern makes that binding
-mutable: `let (mut a, b) = pair`.
+else`, and `for`. A parameter pattern must match every value of
+its type, as must a `for` pattern with a constructor; a plain
+`let` pattern is not checked that way: when the value does not
+match, the names bind like JS destructuring from the absent value
+(for `Option`, `None` is `undefined`, so `let Some(x) = None`
+binds `x` to `undefined`). Use `let ... else` or `match` when a
+mismatch must not fall through. A `mut` name in a pattern makes
+that binding mutable: `let (mut a, b) = pair`.
 
 ## Loops and ranges
 
