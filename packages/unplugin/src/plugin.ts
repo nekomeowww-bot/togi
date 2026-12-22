@@ -15,6 +15,14 @@ export interface TogiOptions extends CompileOptions {}
 const isRelativeSpecifier = (source: string): boolean =>
   source.startsWith('./') || source.startsWith('../') || source.startsWith('/')
 
+const cleanId = (id: string): string => {
+  const withoutPrefix = id.startsWith('\0') ? id.slice(1) : id
+  const withoutFsPrefix = withoutPrefix.startsWith('/@fs/')
+    ? withoutPrefix.slice('/@fs'.length)
+    : withoutPrefix
+  return stripQuery(withoutFsPrefix)
+}
+
 const resolveTogiSpecifier = (cleanSource: string, importer?: string): null | string => {
   if (path.isAbsolute(cleanSource)) {
     return cleanSource
@@ -22,12 +30,14 @@ const resolveTogiSpecifier = (cleanSource: string, importer?: string): null | st
   if (importer === undefined || importer === '') {
     return null
   }
-  return path.resolve(path.dirname(stripQuery(importer)), cleanSource)
+  return path.resolve(path.dirname(cleanId(importer)), cleanSource)
 }
 
 // `togi build` rewrites `.tg` specifiers to `.js` (or `.jsx` when
-// JSX is preserved); when only the `.tg` source exists on disk, map
-// the emitted specifier back to it.
+// JSX is preserved); map the emitted specifier back to the `.tg`
+// source whenever it exists on disk, so a stale emitted `.js`
+// beside it never shadows the source. With no `.tg` sibling, leave
+// the `.js` to the bundler.
 const emittedExtension = (cleanSource: string): '.js' | '.jsx' | undefined =>
   cleanSource.endsWith('.jsx') ? '.jsx' : cleanSource.endsWith('.js') ? '.js' : undefined
 
@@ -36,10 +46,7 @@ const resolveEmittedJsSpecifier = (cleanSource: string, importer: string): null 
   if (emitted === undefined) {
     return null
   }
-  const jsPath = path.resolve(path.dirname(stripQuery(importer)), cleanSource)
-  if (existsSync(jsPath)) {
-    return null
-  }
+  const jsPath = path.resolve(path.dirname(cleanId(importer)), cleanSource)
   for (const extension of ['.tg', '.tgx']) {
     const candidate = `${jsPath.slice(0, -emitted.length)}${extension}`
     if (existsSync(candidate)) {
@@ -50,7 +57,7 @@ const resolveEmittedJsSpecifier = (cleanSource: string, importer: string): null 
 }
 
 const resolveSpecifier = (source: string, importer?: string): null | string => {
-  const cleanSource = stripQuery(source)
+  const cleanSource = cleanId(source)
   if (!isRelativeSpecifier(cleanSource)) {
     return null
   }
@@ -63,14 +70,6 @@ const resolveSpecifier = (source: string, importer?: string): null | string => {
   return null
 }
 
-const cleanId = (id: string): string => {
-  const withoutPrefix = id.startsWith('\0') ? id.slice(1) : id
-  const withoutFsPrefix = withoutPrefix.startsWith('/@fs/')
-    ? withoutPrefix.slice('/@fs'.length)
-    : withoutPrefix
-  return stripQuery(withoutFsPrefix)
-}
-
 /**
  * The universal togi plugin, created with `createUnplugin` from the
  * `unplugin` package (github.com/unjs/unplugin). Framework accessors
@@ -78,9 +77,11 @@ const cleanId = (id: string): string => {
  * `togi.rollup()`, `togi.rolldown()`, `togi.esbuild()`,
  * `togi.webpack()`, and so on. The shared hooks resolve relative
  * `.tg` / `.tgx` specifiers — and the `.js` specifiers `togi build`
- * emits for them when only the `.tg` source exists — and compile each
- * module with `compileFile` from `@togi-lang/togi`, returning JavaScript
- * with a source map pointing back at the `.tg` source.
+ * emits for them — and compile each module with `compileFile` from
+ * `@togi-lang/togi`, returning JavaScript with a source map pointing
+ * back at the `.tg` source. An emitted `.js` specifier maps back to
+ * its `.tg` source whenever the source exists, so a stale emitted
+ * file beside it cannot shadow it.
  *
  * Framework-specific handling is declared where unplugin prescribes
  * it: HMR invalidation under the `vite` override, and the esbuild

@@ -1,7 +1,5 @@
 import path from 'node:path'
 
-import { writeFileSync } from 'node:fs'
-
 import { TogiCompileError } from '@togi-lang/togi'
 import { togi } from '@togi-lang/unplugin'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -89,9 +87,34 @@ describe('togi.vite()', () => {
       expect(plugin.resolveId('./math.js', mainPath)).toBe(mathPath)
     })
 
-    it('does not hijack a real .js file', () => {
-      writeFileSync(path.join(project, 'math.js'), 'export const add = () => 0\n')
-      expect(plugin.resolveId('./math.js', mainPath)).toBeNull()
+    it('prefers the .tg source over a stale emitted .js beside it', () => {
+      const stale = writeTempProject({
+        'foo.js': 'export const value = 999\n',
+        'foo.tg': 'export fn value() -> Int = 1\n',
+        'main.js': 'import { value } from \'./foo.js\'\n',
+      })
+      expect(plugin.resolveId('./foo.js', path.join(stale, 'main.js'))).toBe(path.join(stale, 'foo.tg'))
+      expect(plugin.resolveId('./foo', path.join(stale, 'main.js'))).toBeNull()
+    })
+
+    it('does not hijack a real .js file with no .tg source beside it', () => {
+      const lone = writeTempProject({
+        'main.js': 'import { value } from \'./real.js\'\n',
+        'real.js': 'export const value = 1\n',
+      })
+      expect(plugin.resolveId('./real.js', path.join(lone, 'main.js'))).toBeNull()
+    })
+
+    it('maps root-relative (absolute) emitted .js specifiers back to their .tg source', () => {
+      const stale = writeTempProject({
+        'foo.js': 'export const value = 999\n',
+        'foo.tg': 'export fn value() -> Int = 1\n',
+        'main.js': 'import { value } from \'./foo.js\'\n',
+      })
+      const mainPathStale = path.join(stale, 'main.js')
+      expect(plugin.resolveId(path.join(stale, 'foo.js'), mainPathStale)).toBe(path.join(stale, 'foo.tg'))
+      expect(plugin.resolveId(path.join(stale, 'foo.tg'), mainPathStale)).toBe(path.join(stale, 'foo.tg'))
+      expect(plugin.resolveId(`/@fs${path.join(stale, 'foo.js')}`, mainPathStale)).toBe(path.join(stale, 'foo.tg'))
     })
   })
 
