@@ -37,6 +37,48 @@ fn and_context(context: Option<&VExpr>, added: VExpr) -> VExpr {
   }
 }
 
+/// Safe-range conditions split by role. Conditions on the
+/// *inputs* of arithmetic — the declared `Int` variables feeding
+/// an arithmetic node — are hypotheses: at runtime those values
+/// are already-representable doubles or the obligation's guards
+/// reject them, and exact-integer reasoning only transfers when
+/// they lie in the safe range, so the script assumes it. Conditions
+/// on *computed* values — arithmetic nodes themselves, and the
+/// `result` variable when it feeds arithmetic — stay in the
+/// negated goal: the obligation must prove the emitted JavaScript
+/// stays in the safe range, never assume it.
+#[derive(Default)]
+struct RangeConditions {
+  hypotheses: Vec<String>,
+  goal: Vec<String>,
+}
+
+impl RangeConditions {
+  fn push_hypothesis(&mut self, condition: String) {
+    if !self.hypotheses.contains(&condition) {
+      self.hypotheses.push(condition);
+    }
+  }
+
+  fn push_goal(&mut self, condition: String) {
+    if !self.goal.contains(&condition) {
+      self.goal.push(condition);
+    }
+  }
+}
+
+/// Wraps `condition` in the `let` binders in scope where it was
+/// collected, so a condition mentioning a let-bound variable
+/// (e.g. the overflow guard for `y + 1` under `let y = abs_val(x)`)
+/// stays well-scoped instead of referencing `y` free at the top
+/// level of the script. Binders are applied innermost-first, so
+/// the outermost `let` ends up outermost, matching lexical scope.
+fn scope_condition(scope: &[(String, String)], condition: String) -> String {
+  scope.iter().rev().fold(condition, |text, (name, value)| {
+    format!("(let (({name} {value})) {text})")
+  })
+}
+
 /// Adds the safe-range condition for a free variable occurring as
 /// a direct operand of an arithmetic node, when the variable is
 /// one of `bound_vars` (the free `Int` vars the script declares)
@@ -47,21 +89,30 @@ fn and_context(context: Option<&VExpr>, added: VExpr) -> VExpr {
 /// `0 <= n` at initiation — would refute true obligations
 /// through the range conjunct alone. Only arithmetic, where
 /// rounding at `2^53` can change the result (`x + 1 == x`),
-/// needs the operand (and result) in the safe range.
+/// needs the operand (and result) in the safe range. An input
+/// variable's condition is a hypothesis (see
+/// [`RangeConditions`]); `result` is a computed value, so its
+/// condition stays in the negated goal.
 fn collect_operand_var_condition(
   operand: &VExpr,
   env: &[(String, VType)],
   bound_vars: &BTreeSet<String>,
   context: Option<&VExpr>,
-  out: &mut Vec<String>,
+  scope: &[(String, String)],
+  out: &mut RangeConditions,
 ) {
   if let VExpr::Var(name) = operand
     && bound_vars.contains(name)
     && matches!(lookup_declared_type(env, name), Some(VType::Int))
   {
-    let condition = contextual_condition(context, int_range_condition(&sanitize_smt_name(name)));
-    if !out.contains(&condition) {
-      out.push(condition);
+    let condition = scope_condition(
+      scope,
+      contextual_condition(context, int_range_condition(&sanitize_smt_name(name))),
+    );
+    if name == "result" {
+      out.push_goal(condition);
+    } else {
+      out.push_hypothesis(condition);
     }
   }
 }
@@ -70,7 +121,11 @@ fn collect_operand_var_condition(
 /// (`+`, `-`, `*`, unary `-`, integer literal) that executes when
 /// `expr` runs under `context`, as described on
 /// [`int_range_condition`], plus the free-variable operands of
-/// those nodes (see [`collect_operand_var_condition`]). Branch
+/// those nodes (see [`collect_operand_var_condition`]), with
+/// input-operand conditions split into hypotheses and computed
+/// conditions into the negated goal (see [`RangeConditions`]);
+/// every condition is wrapped in the `let` binders in scope at
+/// its node (see [`scope_condition`]). Branch
 /// conditions refine the context for `if` branches and `&&`/`||`
 /// right operands, which JavaScript evaluates conditionally;
 /// subexpressions of a call are collected (arguments evaluate),
@@ -88,59 +143,63 @@ fn collect_int_range_conditions(
   env: &[(String, VType)],
   bound_vars: &BTreeSet<String>,
   context: Option<&VExpr>,
-  out: &mut Vec<String>,
+  scope: &[(String, String)],
+  out: &mut RangeConditions,
 ) {
   match expr {
     VExpr::Var(_) | VExpr::BoolLit(_) => {},
     VExpr::IntLit(value) =>
       if !togi_kernel::is_safe_int(*value) {
-        let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
-        if !out.contains(&condition) {
-          out.push(condition);
-        }
+        let condition = scope_condition(
+          scope,
+          contextual_condition(context, int_range_condition(&emit_smt_expr(expr))),
+        );
+        out.push_goal(condition);
       },
     VExpr::Unary(VUnaryOp::Neg, operand) => {
       if infer_smt_type(expr, env) == Some(VType::Int) && expr.calls().is_empty() {
-        let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
-        if !out.contains(&condition) {
-          out.push(condition);
-        }
-        collect_operand_var_condition(operand, env, bound_vars, context, out);
+        let condition = scope_condition(
+          scope,
+          contextual_condition(context, int_range_condition(&emit_smt_expr(expr))),
+        );
+        out.push_goal(condition);
+        collect_operand_var_condition(operand, env, bound_vars, context, scope, out);
       }
-      collect_int_range_conditions(operand, env, bound_vars, context, out);
+      collect_int_range_conditions(operand, env, bound_vars, context, scope, out);
     },
     VExpr::Unary(VUnaryOp::Not, operand) => {
-      collect_int_range_conditions(operand, env, bound_vars, context, out);
+      collect_int_range_conditions(operand, env, bound_vars, context, scope, out);
     },
     VExpr::Binary(op, left, right) => match op {
       VBinaryOp::Add | VBinaryOp::Sub | VBinaryOp::Mul => {
         if infer_smt_type(expr, env) == Some(VType::Int) && expr.calls().is_empty() {
-          let condition = contextual_condition(context, int_range_condition(&emit_smt_expr(expr)));
-          if !out.contains(&condition) {
-            out.push(condition);
-          }
-          collect_operand_var_condition(left, env, bound_vars, context, out);
-          collect_operand_var_condition(right, env, bound_vars, context, out);
+          let condition = scope_condition(
+            scope,
+            contextual_condition(context, int_range_condition(&emit_smt_expr(expr))),
+          );
+          out.push_goal(condition);
+          collect_operand_var_condition(left, env, bound_vars, context, scope, out);
+          collect_operand_var_condition(right, env, bound_vars, context, scope, out);
         }
-        collect_int_range_conditions(left, env, bound_vars, context, out);
-        collect_int_range_conditions(right, env, bound_vars, context, out);
+        collect_int_range_conditions(left, env, bound_vars, context, scope, out);
+        collect_int_range_conditions(right, env, bound_vars, context, scope, out);
       },
       VBinaryOp::And => {
-        collect_int_range_conditions(left, env, bound_vars, context, out);
+        collect_int_range_conditions(left, env, bound_vars, context, scope, out);
         let right_context = and_context(context, (**left).clone());
-        collect_int_range_conditions(right, env, bound_vars, Some(&right_context), out);
+        collect_int_range_conditions(right, env, bound_vars, Some(&right_context), scope, out);
       },
       VBinaryOp::Or => {
-        collect_int_range_conditions(left, env, bound_vars, context, out);
+        collect_int_range_conditions(left, env, bound_vars, context, scope, out);
         let right_context = and_context(
           context,
           VExpr::Unary(VUnaryOp::Not, Box::new((**left).clone())),
         );
-        collect_int_range_conditions(right, env, bound_vars, Some(&right_context), out);
+        collect_int_range_conditions(right, env, bound_vars, Some(&right_context), scope, out);
       },
       _ => {
-        collect_int_range_conditions(left, env, bound_vars, context, out);
-        collect_int_range_conditions(right, env, bound_vars, context, out);
+        collect_int_range_conditions(left, env, bound_vars, context, scope, out);
+        collect_int_range_conditions(right, env, bound_vars, context, scope, out);
       },
     },
     VExpr::If {
@@ -148,33 +207,50 @@ fn collect_int_range_conditions(
       then_branch,
       else_branch,
     } => {
-      collect_int_range_conditions(cond, env, bound_vars, context, out);
+      collect_int_range_conditions(cond, env, bound_vars, context, scope, out);
       let then_context = and_context(context, (**cond).clone());
-      collect_int_range_conditions(then_branch, env, bound_vars, Some(&then_context), out);
+      collect_int_range_conditions(
+        then_branch,
+        env,
+        bound_vars,
+        Some(&then_context),
+        scope,
+        out,
+      );
       let else_context = and_context(
         context,
         VExpr::Unary(VUnaryOp::Not, Box::new((**cond).clone())),
       );
-      collect_int_range_conditions(else_branch, env, bound_vars, Some(&else_context), out);
+      collect_int_range_conditions(
+        else_branch,
+        env,
+        bound_vars,
+        Some(&else_context),
+        scope,
+        out,
+      );
     },
     VExpr::Let { name, value, body } => {
-      collect_int_range_conditions(value, env, bound_vars, context, out);
+      collect_int_range_conditions(value, env, bound_vars, context, scope, out);
       let value_ty = infer_smt_type(value, env).unwrap_or(VType::Int);
       let mut inner: Vec<(String, VType)> = env.to_vec();
       inner.push((name.clone(), value_ty));
-      collect_int_range_conditions(body, &inner, bound_vars, context, out);
+      let mut inner_scope: Vec<(String, String)> = scope.to_vec();
+      inner_scope.push((sanitize_smt_name(name), emit_smt_expr(value)));
+      collect_int_range_conditions(body, &inner, bound_vars, context, &inner_scope, out);
     },
     VExpr::Call { args, .. } =>
       for arg in args {
-        collect_int_range_conditions(arg, env, bound_vars, context, out);
+        collect_int_range_conditions(arg, env, bound_vars, context, scope, out);
       },
   }
 }
 
 /// The negated-goal assertion for one obligation: the clause must
-/// hold *and* every executed `Int` arithmetic node (and the
-/// declared variables feeding it — see
-/// [`collect_int_range_conditions`]) must lie in the safe range.
+/// hold *and* every executed `Int` arithmetic node must lie in
+/// the safe range (see [`collect_int_range_conditions`]; the
+/// declared variables feeding those nodes are asserted separately
+/// as hypotheses — see [`RangeConditions`]).
 /// Comparison-only variables are not bounded. `unsat` then proves the clause under
 /// the runtime-enforced hypotheses with all arithmetic exact in
 /// doubles; `sat` is a counterexample or an out-of-safe-range
@@ -190,6 +266,18 @@ fn negated_goal_assert(clause: &VExpr, range_conditions: &[String]) -> String {
       "(assert (not (and {clause_smt} {})))\n",
       range_conditions.join(" ")
     )
+  }
+}
+
+/// Asserts the input-operand safe-range hypotheses (see
+/// [`RangeConditions`]) ahead of the negated goal.
+#[allow(
+  clippy::format_push_string,
+  reason = "one formatted append per line reads clearer"
+)]
+fn assert_range_hypotheses(range_conditions: &RangeConditions, out: &mut String) {
+  for hypothesis in &range_conditions.hypotheses {
+    out.push_str(&format!("(assert {hypothesis})\n"));
   }
 }
 
@@ -1018,14 +1106,15 @@ fn assert_hypotheses(function: &VFunction, out: &mut String) {
   }
 }
 
-/// Safe-range conjuncts for a proof obligation (see
+/// Safe-range conditions for a proof obligation (see
 /// `negated_goal_assert`): every executed `Int` arithmetic node
 /// in the body, the clause, and the runtime-enforced hypotheses
 /// (whose arithmetic the runtime guards evaluate in JavaScript,
-/// so it needs the same exactness condition), plus the declared
-/// `Int` parameters and an `Int` result when they occur as
-/// operands of such a node. A variable used only in comparisons
-/// is deliberately unbounded here (see
+/// so it needs the same exactness condition) contributes a
+/// negated-goal condition, plus the declared `Int` parameters
+/// feeding such a node contribute hypotheses (and an `Int`
+/// `result` feeding one stays a goal condition). A variable used
+/// only in comparisons is deliberately unbounded here (see
 /// [`collect_operand_var_condition`]): double comparison is
 /// exact at every magnitude, so `x + 1 > x`-style refutations
 /// come from the arithmetic node's own result bound, while
@@ -1034,8 +1123,8 @@ fn proof_obligation_range_conditions(
   function: &VFunction,
   body: &VExpr,
   clause_expr: &VExpr,
-) -> Vec<String> {
-  let mut range_conditions: Vec<String> = Vec::new();
+) -> RangeConditions {
+  let mut range_conditions = RangeConditions::default();
   let mut bound_vars: BTreeSet<String> = function
     .params
     .iter()
@@ -1047,21 +1136,27 @@ fn proof_obligation_range_conditions(
   }
   let mut env: Vec<(String, VType)> = function.params.clone();
   env.push(("result".to_owned(), function.return_type.clone()));
-  collect_int_range_conditions(body, &env, &bound_vars, None, &mut range_conditions);
-  collect_int_range_conditions(clause_expr, &env, &bound_vars, None, &mut range_conditions);
+  collect_int_range_conditions(body, &env, &bound_vars, None, &[], &mut range_conditions);
+  collect_int_range_conditions(
+    clause_expr,
+    &env,
+    &bound_vars,
+    None,
+    &[],
+    &mut range_conditions,
+  );
   for clause in &function.requires {
     if let Some(expr) = &clause.expr {
-      collect_int_range_conditions(expr, &env, &bound_vars, None, &mut range_conditions);
+      collect_int_range_conditions(expr, &env, &bound_vars, None, &[], &mut range_conditions);
     }
   }
   for guard in &function.refinements {
     if !guard.is_return
       && let Some(expr) = &guard.expr
     {
-      collect_int_range_conditions(expr, &env, &bound_vars, None, &mut range_conditions);
+      collect_int_range_conditions(expr, &env, &bound_vars, None, &[], &mut range_conditions);
     }
   }
-  range_conditions.dedup();
   range_conditions
 }
 
@@ -1087,8 +1182,8 @@ fn loop_obligation_range_conditions(
   int_vars: &BTreeSet<String>,
   roots: &[&VExpr],
   target: &VExpr,
-) -> Vec<String> {
-  let mut range_conditions: Vec<String> = Vec::new();
+) -> RangeConditions {
+  let mut range_conditions = RangeConditions::default();
   let mut bound_vars: BTreeSet<String> = function
     .params
     .iter()
@@ -1104,9 +1199,15 @@ fn loop_obligation_range_conditions(
     if std::ptr::eq(*root, target) {
       continue;
     }
-    collect_int_range_conditions(root, declared_env, &bound_vars, None, &mut range_conditions);
+    collect_int_range_conditions(
+      root,
+      declared_env,
+      &bound_vars,
+      None,
+      &[],
+      &mut range_conditions,
+    );
   }
-  range_conditions.dedup();
   range_conditions
 }
 
@@ -1192,7 +1293,8 @@ pub fn emit_proof_obligation(function: &VFunction, clause_expr: &VExpr) -> Optio
     out.push_str(&instantiation_assert(instantiation));
   }
   let range_conditions = proof_obligation_range_conditions(function, body, clause_expr);
-  out.push_str(&negated_goal_assert(clause_expr, &range_conditions));
+  assert_range_hypotheses(&range_conditions, &mut out);
+  out.push_str(&negated_goal_assert(clause_expr, &range_conditions.goal));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
 }
@@ -1578,7 +1680,8 @@ pub fn emit_loop_invariant_obligation(
     &roots,
     target,
   );
-  out.push_str(&negated_goal_assert(target, &range_conditions));
+  assert_range_hypotheses(&range_conditions, &mut out);
+  out.push_str(&negated_goal_assert(target, &range_conditions.goal));
   out.push_str("(check-sat)\n(get-model)\n");
   Some(out)
 }

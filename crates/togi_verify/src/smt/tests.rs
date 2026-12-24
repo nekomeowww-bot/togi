@@ -701,3 +701,63 @@ fn comparison_only_int_var_is_not_bounded_and_proves() {
     other => panic!("identity must prove, got {other:?}:\n{script}"),
   }
 }
+
+/// #10: an `Int` parameter that feeds arithmetic (`-x` on the
+/// `x < 0` branch) is assumed in the safe range as a hypothesis,
+/// so Z3 cannot refute `abs_val` with `x = -2^53`; only the
+/// computed result `-x` carries a negated-goal bound.
+#[test]
+fn abs_val_param_range_is_a_hypothesis_and_proves() {
+  let source = "#[ensures(result >= 0)]\n\
+                fn abs_val(x: Int) -> Int = if x < 0 { -x } else { x }\n";
+  let function = lower(source, "abs_val");
+  let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
+    .expect("obligation emits");
+  assert!(
+    script
+      .contains("(assert (=> (< x 0) (and (>= x (- 9007199254740991)) (<= x 9007199254740991))))"),
+    "param safe-range hypothesis:\n{script}"
+  );
+  assert!(
+    script.contains("(=> (< x 0) (and (>= (- x) (- 9007199254740991))"),
+    "computed -x bound stays in the negated goal:\n{script}"
+  );
+  let solver = Z3Solver::default();
+  match solver.check(&script) {
+    SolverResult::Unavailable(_) | SolverResult::Unsat => {},
+    other => panic!("abs_val must prove, got {other:?}:\n{script}"),
+  }
+}
+
+/// #9: `let y = abs_val(x); y + 1` — the overflow guard for
+/// `y + 1` must sit inside the `let`, not reference the
+/// let-bound `y` free at the top level of the negated goal.
+#[test]
+fn let_bound_overflow_guard_stays_inside_let_scope() {
+  let function = manual_function(
+    vec![("x".to_owned(), VType::Int)],
+    VType::Int,
+    VExpr::Let {
+      name: "y".to_owned(),
+      value: Box::new(call("abs_val", vec![var("x")])),
+      body: Box::new(bin(VBinaryOp::Add, var("y"), VExpr::IntLit(1))),
+    },
+    Vec::new(),
+    vec![clause(
+      "ensures",
+      bin(VBinaryOp::Gt, var("result"), var("x")),
+    )],
+  );
+  let script = emit_proof_obligation(&function, &function.ensures[0].expr.clone().unwrap())
+    .expect("obligation emits");
+  let negated_goal = script
+    .lines()
+    .find(|line| line.starts_with("(assert (not"))
+    .expect("negated goal line");
+  assert!(
+    negated_goal.contains(
+      "(let ((y (abs_val x))) (and (>= (+ y 1) (- 9007199254740991)) (<= (+ y 1) 9007199254740991)))"
+    ),
+    "overflow guard inside the let scope:\n{script}"
+  );
+}
