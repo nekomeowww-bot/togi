@@ -652,6 +652,7 @@ impl ModuleChecker<'_> {
       scopes: Vec::new(),
       return_ty: None,
       bound_counter: 0,
+      promise_tys: rustc_hash::FxHashMap::default(),
     };
     builder.emit_expr(id)
   }

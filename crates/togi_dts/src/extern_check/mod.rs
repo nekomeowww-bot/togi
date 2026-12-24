@@ -215,6 +215,9 @@ struct Builder<'m> {
   /// Counter for unique `__togi_ret_N` boundary names within one
   /// shadow block.
   bound_counter: usize,
+  /// `new Promise` expression -> shadow type-argument text, seeded
+  /// from typed boundaries (see `specialize_promise`).
+  promise_tys: FxHashMap<ExprId, String>,
 }
 
 type Checkpoint = (usize, usize, usize);

@@ -41,6 +41,7 @@ impl ModuleChecker<'_> {
       // through statement emission; closures clear it).
       return_ty: ctx.types.return_type.clone().filter(is_concrete),
       bound_counter: 0,
+      promise_tys: rustc_hash::FxHashMap::default(),
     };
     let ok = match &interaction.kind {
       InteractionKind::Expr(id) => builder.emit_expr(*id),
@@ -221,6 +222,7 @@ impl Builder<'_> {
       scopes: self.scopes.clone(),
       return_ty: None,
       bound_counter: self.bound_counter,
+      promise_tys: rustc_hash::FxHashMap::default(),
     };
     if !sub.emit_expr(init) {
       return false;
@@ -250,7 +252,34 @@ impl Builder<'_> {
   /// `await` (the boundary type is already the awaited type:
   /// dropping the `await` would check the `Promise<..>` against
   /// it); the shadow block is async, so the `await` spells there.
+  /// Seeds the `Promise<T>` spelling for a `new Promise(…)` (under
+  /// `.await`/`.try`/`unsafe`/`return` wrappers) whose result must
+  /// satisfy the concrete boundary type `ty`: the generic is `ty`
+  /// itself, or its inner type when `ty` is a `Promise<…>`.
+  pub(super) fn specialize_promise(&mut self, value: ExprId, ty: &Type) {
+    let mut id = value;
+    let new_id = loop {
+      match self.ctx.body.exprs.get(id.index()).cloned() {
+        Some(
+          Expr::Await(inner) | Expr::Try(inner) | Expr::Unsafe(inner) | Expr::Return(Some(inner)),
+        ) => id = inner,
+        Some(Expr::New { .. }) => break Some(id),
+        _ => break None,
+      }
+    };
+    let Some(new_id) = new_id else { return };
+    let inner_ty = match ty.data() {
+      togi_types::TypeData::Promise(inner) => (**inner).clone(),
+      _ => ty.clone(),
+    };
+    if is_concrete(&inner_ty) {
+      let text = self.checker.ts_type(&inner_ty, &[], false);
+      self.promise_tys.insert(new_id, text);
+    }
+  }
+
   pub(super) fn emit_boundary(&mut self, value: ExprId, ty: &Type, index: usize) {
+    self.specialize_promise(value, ty);
     let (emit_id, target_ty) = (value, ty.clone());
     let target_text = self.checker.ts_type(&target_ty, &[], false);
     // Audit #54: `const bound: T = <expr>` alone lets tsrs infer
@@ -301,6 +330,7 @@ impl Builder<'_> {
     let ty_text = self.checker.ts_type(ty, &[], false);
     let start = self.text.len();
     let _ = write!(self.text, "const __togi_ret_{index}: {ty_text} = ");
+    self.specialize_promise(value, ty);
     self.emit_arg(value);
     self.record(start, self.ctx.range(value));
     self.text.push_str(";\n");
@@ -643,14 +673,20 @@ impl Builder<'_> {
     // Typed boundary for `let name: T = <extern init>`: annotate
     // with the binding's concrete type so tsrs checks the binding
     // (`let`, not `const`, so `let mut` assignments stay legal).
-    let annotation = self
+    let binding_ty = self
       .ctx
       .types
       .bindings
       .iter()
       .find(|binding| binding.pattern == pattern)
       .filter(|binding| is_concrete(&binding.ty) && self.checker.externish(self.ctx_index, init))
-      .map(|binding| self.checker.ts_type(&binding.ty.clone(), &[], false));
+      .map(|binding| binding.ty.clone());
+    let annotation = binding_ty
+      .as_ref()
+      .map(|ty| self.checker.ts_type(ty, &[], false));
+    if let Some(ty) = &binding_ty {
+      self.specialize_promise(init, ty);
+    }
     let start = self.text.len();
     self.text.push_str("let ");
     self.text.push_str(&name);

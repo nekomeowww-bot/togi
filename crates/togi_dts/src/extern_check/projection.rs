@@ -680,6 +680,7 @@ impl ModuleChecker<'_> {
       scopes: Vec::new(),
       return_ty: None,
       bound_counter: 0,
+      promise_tys: rustc_hash::FxHashMap::default(),
     };
     if !builder.emit_expr(candidate.probe_expr) {
       return String::new();

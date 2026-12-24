@@ -51,6 +51,113 @@ fn promise_then_callback_param_is_contextually_typed() {
   );
 }
 
+#[test]
+fn annotated_callback_params_do_not_need_contextual_type() {
+  // `createServer`'s signature here gives the listener no
+  // contextual type (`unknown`), so dropping the written
+  // annotations read as TS7006; the annotations must reach the
+  // shadow program (`http.IncomingMessage` / `http.ServerResponse`).
+  let dts = "export interface IncomingMessage { url?: string }\n\
+           export interface ServerResponse { end(data?: string): void }\n\
+           export declare function createServer(listener: unknown): void;\n";
+  let diagnostics = check_with_libpkg_dts(
+    "import * as http from 'libpkg'\n\
+     export fn f() -> Unknown with Js {\n\
+     \x20 http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {\n\
+     \x20\x20 res.end('ok')\n\
+     \x20 })\n\
+     }\n",
+    false,
+    dts,
+    &[],
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "annotated createServer handler must pass, got {diagnostics:?}"
+  );
+
+  // A wrong-typed use through the annotation still reports.
+  let source = "import * as http from 'libpkg'\n\
+                export fn f() -> Unknown with Js {\n\
+                \x20 http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {\n\
+                \x20\x20 res.end(123456)\n\
+                \x20 })\n\
+                }\n";
+  let diagnostics = check_with_libpkg_dts(source, false, dts, &[]);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert_eq!(diagnostics[0].code(), EXTERN_TYPE_ERROR_CODE);
+  assert!(
+    diagnostics[0].message().contains("TS2345"),
+    "expected TS2345, got {}",
+    diagnostics[0].message()
+  );
+  assert_eq!(
+    u32::from(diagnostics[0].range().expect("range").start()),
+    offset_of(source, "123456"),
+    "diagnostic must point at the wrong-typed argument: {diagnostics:?}"
+  );
+}
+
+#[test]
+fn new_promise_awaited_into_typed_return() {
+  // Unannotated executor: the declared `String` return supplies
+  // `Promise<string>` in the shadow program, so the awaited value
+  // is not `unknown` at the boundary.
+  let diagnostics = check(
+    "export fn readBody() -> String with Async + Js {\n\
+     \x20 return new Promise((resolve, reject) => {\n\
+     \x20\x20 resolve('hello')\n\
+     \x20 }).await\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "unannotated Promise executor must pass, got {diagnostics:?}"
+  );
+
+  // Annotated executor: the written `resolve: fn(String) -> ()`
+  // annotation reaches the shadow program and names the generic.
+  let diagnostics = check(
+    "export fn readBody() -> String with Async + Js {\n\
+     \x20 return new Promise((resolve: fn(String) -> (), reject: fn(Unknown) -> ()) => {\n\
+     \x20\x20 resolve('hello')\n\
+     \x20 }).await\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "annotated Promise executor must pass, got {diagnostics:?}"
+  );
+
+  // A wrong-typed resolve still reports, in both forms.
+  for source in [
+    "export fn readBody() -> String with Async + Js {\n\
+     \x20 return new Promise((resolve, reject) => {\n\
+     \x20\x20 resolve(42)\n\
+     \x20 }).await\n\
+     }\n",
+    "export fn readBody() -> String with Async + Js {\n\
+     \x20 return new Promise((resolve: fn(String) -> (), reject: fn(Unknown) -> ()) => {\n\
+     \x20\x20 resolve(42)\n\
+     \x20 }).await\n\
+     }\n",
+  ] {
+    let diagnostics = check(source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), EXTERN_TYPE_ERROR_CODE);
+    assert!(
+      diagnostics[0].message().contains("TS2345"),
+      "expected TS2345, got {}",
+      diagnostics[0].message()
+    );
+    assert_eq!(
+      u32::from(diagnostics[0].range().expect("range").start()),
+      offset_of(source, "42"),
+      "diagnostic must point at the wrong-typed resolve argument: {diagnostics:?}"
+    );
+  }
+}
+
 /// Runs the shadow check over a `.tgx` file in a temp project root
 /// carrying a minimal mocked JSX type environment: a `@types/react`
 /// with a global `JSX.IntrinsicElements` (`mesh`/`meshStandardMaterial`

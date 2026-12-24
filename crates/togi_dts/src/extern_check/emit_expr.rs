@@ -69,7 +69,7 @@ impl Builder<'_> {
   /// Renders a written HIR type as shadow TypeScript for a cast to
   /// a JavaScript-side name. `None` (the cast is dropped) for shapes
   /// with no faithful shadow spelling.
-  fn written_ts_type(&self, ty_id: togi_hir::TypeId, depth: usize) -> Option<String> {
+  pub(super) fn written_ts_type(&self, ty_id: togi_hir::TypeId, depth: usize) -> Option<String> {
     if depth > 32 {
       return None;
     }
@@ -111,10 +111,22 @@ impl Builder<'_> {
       },
       togi_hir::Type::Tuple(elems) => {
         if elems.is_empty() {
-          return None;
+          return Some("void".to_owned());
         }
         let parts: Option<Vec<String>> = elems.iter().map(|elem| render(self, *elem)).collect();
         Some(format!("[{}]", parts?.join(", ")))
+      },
+      togi_hir::Type::Function { params, ret, .. } => {
+        let parts: Option<Vec<String>> = params
+          .iter()
+          .enumerate()
+          .map(|(index, param)| render(self, *param).map(|text| format!("arg{index}: {text}")))
+          .collect();
+        let ret_text = match ret {
+          Some(ret) => render(self, *ret)?,
+          None => "void".to_owned(),
+        };
+        Some(format!("({}) => {}", parts?.join(", "), ret_text))
       },
       togi_hir::Type::Union(members) => {
         if members.is_empty() {
@@ -126,9 +138,85 @@ impl Builder<'_> {
       },
       togi_hir::Type::Refined(inner) => render(self, *inner),
       togi_hir::Type::Literal(text) => Some(text.trim().to_owned()),
-      togi_hir::Type::Record(_)
-      | togi_hir::Type::Function { .. }
-      | togi_hir::Type::Unsupported { .. } => None,
+      togi_hir::Type::Record(fields) => {
+        let mut members: Vec<String> = Vec::new();
+        for field in fields {
+          let name = field.name.as_ref()?;
+          if !is_ident(name) {
+            return None;
+          }
+          members.push(format!("{}: {}", key_text(name), render(self, field.ty)?));
+        }
+        if members.is_empty() {
+          Some("{}".to_owned())
+        } else {
+          Some(format!("{{ {} }}", members.join("; ")))
+        }
+      },
+      togi_hir::Type::Unsupported { .. } => None,
+    }
+  }
+
+  /// The written type as shadow TS, only when every name in it is
+  /// spelled in the shadow program (a builtin mapping, a local
+  /// shadow type declaration, or a qualified name under a real
+  /// shadow import). Bare generic parameters and names the shadow
+  /// never declares would read as undefined names, so they return
+  /// `None` and the caller falls back to a permissive annotation.
+  pub(super) fn written_ts_type_safe(&self, ty_id: togi_hir::TypeId) -> Option<String> {
+    if !self.written_type_shadow_safe(ty_id, 0) {
+      return None;
+    }
+    self.written_ts_type(ty_id, 0)
+  }
+
+  fn written_type_shadow_safe(&self, ty_id: togi_hir::TypeId, depth: usize) -> bool {
+    if depth > 32 {
+      return false;
+    }
+    let safe = |this: &Self, id: togi_hir::TypeId| this.written_type_shadow_safe(id, depth + 1);
+    match self.ctx.body.types.get(ty_id.index()) {
+      Some(togi_hir::Type::Reference { names, args }) => {
+        let head_ok = if names.len() == 1 {
+          matches!(
+            names[0].as_str(),
+            "Number"
+              | "Int"
+              | "BigInt"
+              | "Bool"
+              | "String"
+              | "Never"
+              | "Unknown"
+              | "Array"
+              | "JsArray"
+              | "Map"
+              | "JsMap"
+              | "Set"
+              | "Promise"
+              | "Option"
+          ) || self
+            .checker
+            .local_type_names
+            .get(&names[0])
+            .is_some_and(|shadow| shadow == &names[0])
+            || (self.checker.imported_locals.contains(&names[0])
+              && !self.checker.any_locals.contains(&names[0]))
+        } else {
+          !names.is_empty()
+            && names.iter().all(|name| is_ident(name))
+            && self.checker.imported_locals.contains(&names[0])
+            && !self.checker.any_locals.contains(&names[0])
+        };
+        head_ok && args.iter().all(|arg| safe(self, *arg))
+      },
+      Some(togi_hir::Type::Tuple(elems) | togi_hir::Type::Union(elems)) =>
+        elems.iter().all(|elem| safe(self, *elem)),
+      Some(togi_hir::Type::Record(fields)) => fields.iter().all(|field| safe(self, field.ty)),
+      Some(togi_hir::Type::Function { params, ret, .. }) =>
+        params.iter().all(|param| safe(self, *param)) && ret.is_none_or(|ret| safe(self, ret)),
+      Some(togi_hir::Type::Refined(inner)) => safe(self, *inner),
+      Some(togi_hir::Type::Literal(_)) => true,
+      _ => false,
     }
   }
 
@@ -163,7 +251,7 @@ impl Builder<'_> {
         true
       },
       Expr::Call { callee, args, .. } => self.emit_call(id, *callee, args),
-      Expr::New { callee, args } => self.emit_new(*callee, args),
+      Expr::New { callee, args } => self.emit_new(id, *callee, args),
       Expr::Array(elems) | Expr::Tuple(elems) => {
         self.text.push('[');
         for (i, elem) in elems.iter().enumerate() {
@@ -926,7 +1014,25 @@ impl Builder<'_> {
     }
   }
 
-  fn emit_new(&mut self, callee: ExprId, args: &[ExprId]) -> bool {
+  /// The `T` for `new Promise<T>(…)` from the executor's written
+  /// `resolve: fn(T) -> ()` annotation, when there is one.
+  fn executor_promise_ty_text(&self, args: &[ExprId]) -> Option<String> {
+    let executor = args.first()?;
+    let Some(Expr::Closure { params, .. }) = self.ctx.body.exprs.get(executor.index()) else {
+      return None;
+    };
+    let resolve_ty = params.first().and_then(|param| param.ty)?;
+    let Some(togi_hir::Type::Function {
+      params: fn_params, ..
+    }) = self.ctx.body.types.get(resolve_ty.index())
+    else {
+      return None;
+    };
+    let value_ty = fn_params.first().copied()?;
+    self.written_ts_type_safe(value_ty)
+  }
+
+  fn emit_new(&mut self, id: ExprId, callee: ExprId, args: &[ExprId]) -> bool {
     let cp = self.checkpoint();
     if !self.emit_expr(callee) {
       self.rollback(cp);
@@ -940,6 +1046,27 @@ impl Builder<'_> {
     self.rollback(cp);
     self.text.push_str("new ");
     self.text.push_str(&callee_text);
+    // `new Promise(executor)` has no source for its generic from
+    // the executor alone (an unannotated executor infers
+    // `Promise<unknown>`, so `.await` reads `unknown` at a typed
+    // boundary). Spell the generic the boundary expects (seeded by
+    // `specialize_promise`), else the one the executor's written
+    // `resolve` annotation names, so resolve calls and the awaited
+    // result are both checked against it.
+    let is_promise_global = callee_text == "Promise"
+      && !self.ctx.declared_names.contains("Promise")
+      && !self.ctx.resolved.contains_key(&callee);
+    if is_promise_global
+      && let Some(ty_text) = self
+        .promise_tys
+        .get(&id)
+        .cloned()
+        .or_else(|| self.executor_promise_ty_text(args))
+    {
+      self.text.push('<');
+      self.text.push_str(&ty_text);
+      self.text.push('>');
+    }
     self.spans.extend(callee_spans);
     self.text.push('(');
     for (i, arg) in args.iter().enumerate() {

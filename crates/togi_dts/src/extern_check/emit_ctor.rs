@@ -119,12 +119,17 @@ impl Builder<'_> {
     self.text.push_str(" }");
   }
 
-  /// Emits a closure as a real TypeScript arrow function with
-  /// unannotated parameters, so `tsrs` infers parameter types from
-  /// the enclosing extern signature (`Promise<number>.then`
-  /// contextually types `x` as `number`). Pattern parameters and
-  /// other shapes the shadow cannot spell fall back (`false`) to
-  /// the caller's `(undefined as any)` placeholder.
+  /// Emits a closure as a real TypeScript arrow function. A
+  /// parameter the source annotated keeps its written annotation
+  /// (when the shadow can spell it; otherwise `any`), so it does
+  /// not depend on the enclosing extern signature for a contextual
+  /// type (`http.createServer((req: http.IncomingMessage, …) => …)`
+  /// must not read as implicit `any`); an unannotated parameter
+  /// stays bare, so `tsrs` infers it from the enclosing signature
+  /// (`Promise<number>.then` contextually types `x` as `number`).
+  /// Pattern parameters and other shapes the shadow cannot spell
+  /// fall back (`false`) to the caller's `(undefined as any)`
+  /// placeholder.
   pub(super) fn emit_closure(&mut self, params: &[Param], body: ExprId) -> bool {
     let cp = self.checkpoint();
     let mut names: Vec<&str> = Vec::new();
@@ -149,7 +154,21 @@ impl Builder<'_> {
       self.text.push_str("async ");
     }
     self.text.push('(');
-    self.text.push_str(&names.join(", "));
+    let param_texts: Vec<String> = params
+      .iter()
+      .zip(&names)
+      .map(|(param, name)| {
+        param.ty.map_or_else(
+          || (*name).to_owned(),
+          |ty| {
+            self
+              .written_ts_type_safe(ty)
+              .map_or_else(|| format!("{name}: any"), |text| format!("{name}: {text}"))
+          },
+        )
+      })
+      .collect();
+    self.text.push_str(&param_texts.join(", "));
     self.text.push_str(") => ");
     let ok = match self.ctx.body.exprs.get(body.index()).cloned() {
       Some(Expr::Block { statements, tail }) => self.emit_arrow_block(&statements, tail),
