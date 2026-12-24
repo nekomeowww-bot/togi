@@ -1,11 +1,10 @@
-//! Project `GritQL` lint rules (ADR-0034): `.grit` files listed in
-//! `togi.lint.rules` in the nearest `package.json` whose
-//! `register_diagnostic` clauses become lint diagnostics.
+//! Project ast-grep lint rules: `.yaml` / `.yml` rule files listed in
+//! `togi.lint.rules` in the nearest `package.json`.
 
 use std::path::Path;
 
 use crate::{
-  GritRuleConfig,
+  AstGrepRuleConfig,
   LintDiagnostic,
   Severity,
   allow::State,
@@ -13,19 +12,19 @@ use crate::{
   rules::architecture::{json_get, nearest_package_json},
 };
 
-/// Reads project grit rules from the nearest `package.json` at or above
+/// Reads project ast-grep rules from the nearest `package.json` at or above
 /// `path` (a file path, or a directory), walking up parent directories.
-pub fn grit_rules_for_path(path: &Path) -> Vec<GritRuleConfig> {
+pub fn ast_grep_rules_for_path(path: &Path) -> Vec<AstGrepRuleConfig> {
   nearest_package_json(path).map_or_else(Vec::new, |(dir, text)| {
-    grit_rules_from_package_json(&text, &dir)
+    ast_grep_rules_from_package_json(&text, &dir)
   })
 }
 
-pub fn grit_rules_for_db_file(root: &str, file_path: &str) -> Vec<GritRuleConfig> {
+pub fn ast_grep_rules_for_db_file(root: &str, file_path: &str) -> Vec<AstGrepRuleConfig> {
   if root.is_empty() {
-    grit_rules_for_path(Path::new(file_path))
+    ast_grep_rules_for_path(Path::new(file_path))
   } else {
-    grit_rules_for_path(&Path::new(root).join(file_path))
+    ast_grep_rules_for_path(&Path::new(root).join(file_path))
   }
 }
 
@@ -37,16 +36,16 @@ fn default_code(relative: &str) -> String {
   format!("custom/{stem}")
 }
 
-/// Parses project grit rules out of `package.json` text, loading each
-/// listed `.grit` file relative to `dir` (the package.json directory).
+/// Parses project ast-grep rules out of `package.json` text, loading each
+/// listed `.yaml` / `.yml` file relative to `dir` (the package.json directory).
 ///
 /// `togi.lint.rules` is a list of entries: a path string
-/// (`"./rules/no-panic.grit"`, code `custom/no-panic`, error severity)
+/// (`"./rules/no-panic.yaml"`, code `custom/no-panic`, error severity)
 /// or an object `{file, code?, severity?}` (`severity` is `"warning"`
 /// or `"error"`, defaulting to error). Unreadable or unparseable rule
 /// files are skipped.
 #[must_use]
-pub fn grit_rules_from_package_json(text: &str, dir: &Path) -> Vec<GritRuleConfig> {
+pub fn ast_grep_rules_from_package_json(text: &str, dir: &Path) -> Vec<AstGrepRuleConfig> {
   let Some(parsed) = parse_json(text) else {
     return Vec::new();
   };
@@ -88,10 +87,10 @@ pub fn grit_rules_from_package_json(text: &str, dir: &Path) -> Vec<GritRuleConfi
     let Ok(rule_text) = std::fs::read_to_string(dir.join(&relative)) else {
       continue;
     };
-    let Ok(rule) = sumu_migrate::parse_grit_rule(&rule_text) else {
+    let Ok(rule) = sumu_migrate::parse_astgrep_rule(&rule_text) else {
       continue;
     };
-    rules.push(GritRuleConfig {
+    rules.push(AstGrepRuleConfig {
       code,
       severity,
       rule,
@@ -100,10 +99,10 @@ pub fn grit_rules_from_package_json(text: &str, dir: &Path) -> Vec<GritRuleConfi
   rules
 }
 
-pub fn check_grit_rules(
+pub fn check_ast_grep_rules(
   db: &togi_db::Database,
   file: togi_db::SourceFile,
-  rules: &[GritRuleConfig],
+  rules: &[AstGrepRuleConfig],
   state: &mut State,
 ) {
   if rules.is_empty() {

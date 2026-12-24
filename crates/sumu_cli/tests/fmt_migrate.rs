@@ -29,6 +29,11 @@ fn write(path: &Path, text: &str) {
   fs::write(path, text).expect("write fixture");
 }
 
+/// One ast-grep rule file's contents: `pattern` rewritten by `fix`.
+fn ast_grep_rule(id: &str, pattern: &str, fix: &str) -> String {
+  format!("id: {id}\nmessage: \"{id}\"\nrule:\n  pattern: {pattern}\nfix: {fix}\n")
+}
+
 fn run_with_stdin(args: &[&str], stdin: &str) -> std::process::Output {
   let mut child = sumu()
     .args(args)
@@ -194,10 +199,13 @@ fn migrate_rename_and_redundant_closure() {
 }
 
 #[test]
-fn migrate_grit_rule_check_then_apply() {
-  let dir = temp_dir("grit");
-  let rule_file = dir.join("rename_old.grit");
-  write(&rule_file, "`oldFn($arg)` => `newFn($arg)`\n");
+fn migrate_ast_grep_rule_check_then_apply() {
+  let dir = temp_dir("astgrep");
+  let rule_file = dir.join("rename_old.yaml");
+  write(
+    &rule_file,
+    &ast_grep_rule("rename-old", "oldFn($ARG)", "newFn($ARG)"),
+  );
   let rule_arg = rule_file.to_string_lossy().into_owned();
   let file = dir.join("main.tg");
   write(
@@ -233,14 +241,14 @@ fn migrate_grit_rule_check_then_apply() {
     .expect("run sumu migrate");
   assert_eq!(clean.status.code(), Some(0), "{clean:?}");
 
-  // A malformed or missing .grit rule is a usage error.
+  // A malformed or missing ast-grep rule is a usage error.
   let missing = sumu()
-    .args(["migrate", "nope.grit", &file_arg])
+    .args(["migrate", "nope.yaml", &file_arg])
     .output()
     .expect("run sumu migrate");
   assert_eq!(missing.status.code(), Some(2));
-  let bad_rule = dir.join("bad.grit");
-  write(&bad_rule, "`oldFn($a)` oops\n");
+  let bad_rule = dir.join("bad.yaml");
+  write(&bad_rule, "id: [unclosed\n");
   let bad = sumu()
     .args(["migrate", &bad_rule.to_string_lossy(), &file_arg])
     .output()
@@ -250,73 +258,18 @@ fn migrate_grit_rule_check_then_apply() {
 }
 
 #[test]
-fn migrate_grit_reorder_and_variadic() {
-  let dir = temp_dir("grit-variadic");
-  let rule_file = dir.join("rules.grit");
-  write(
-    &rule_file,
-    "// swap arguments, forward the rest\n\
-     `swap($a, $b)` => `swap($b, $a)`\n\
-     `foo($...args)` => `bar($...args)`\n",
-  );
+fn migrate_ast_grep_reorder_and_variadic() {
+  let dir = temp_dir("astgrep-variadic");
   let file = dir.join("main.tg");
   write(&file, "fn f() = swap(one, two) + foo(1, x + 2)\n");
-  let applied = sumu()
-    .args([
-      "migrate",
-      &rule_file.to_string_lossy(),
-      &file.to_string_lossy(),
-    ])
-    .output()
-    .expect("run sumu migrate");
-  assert_eq!(applied.status.code(), Some(0), "{applied:?}");
-  assert_eq!(
-    fs::read_to_string(&file).expect("read back"),
-    "fn f() = swap(two, one) + bar(1, x + 2)\n"
-  );
-  let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn migrate_grit_nested_same_name_matches_rewrite_bottom_up() {
-  let dir = temp_dir("grit-nested-same-name");
-  let cases: &[(&str, &str, &str, &str, &str)] = &[
-    (
-      "wrap",
-      "`wrap($x)` => `box($x)`\n",
-      "main.tg",
-      "fn f() = wrap(wrap(42))\nfn g() = wrap(wrap(wrap(1)))\n",
-      "fn f() = box(box(42))\nfn g() = box(box(box(1)))\n",
-    ),
-    (
-      "swap",
-      "`swap($a, $b)` => `swap($b, $a)`\n",
-      "main.tg",
-      "fn f() = swap(1, 2)\nfn g() = swap(swap(1, 2), 3)\n",
-      "fn f() = swap(2, 1)\nfn g() = swap(3, swap(2, 1))\n",
-    ),
-    (
-      "jsx",
-      "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`\n\
-       or { `<OldBox />` => `<NewBox />` }\n",
-      "main.tgx",
-      "let el = <OldBox><OldBox /></OldBox>\n",
-      "let el = <NewBox><NewBox /></NewBox>\n",
-    ),
-    (
-      "jsx-paired",
-      "`<OldBox>$x</OldBox>` => `<NewBox>$x</NewBox>`\n",
-      "main.tgx",
-      "let a = <OldBox><OldBox>hi</OldBox></OldBox>\n",
-      "let a = <NewBox><NewBox>hi</NewBox></NewBox>\n",
-    ),
-  ];
-  for (index, (tag, rule, file_name, source, expected)) in cases.iter().enumerate() {
-    let case_dir = dir.join(tag);
-    let rule_file = case_dir.join("rule.grit");
-    write(&rule_file, rule);
-    let file = case_dir.join(file_name);
-    write(&file, source);
+  // One rule file per invocation: swap the arguments, then forward
+  // the rest of `foo(...)` to `bar(...)`.
+  for (name, pattern, fix) in [
+    ("swap.yaml", "swap($A, $B)", "swap($B, $A)"),
+    ("forward.yaml", "foo($$$ARGS)", "bar($$$ARGS)"),
+  ] {
+    let rule_file = dir.join(name);
+    write(&rule_file, &ast_grep_rule("rewrite", pattern, fix));
     let applied = sumu()
       .args([
         "migrate",
@@ -325,7 +278,74 @@ fn migrate_grit_nested_same_name_matches_rewrite_bottom_up() {
       ])
       .output()
       .expect("run sumu migrate");
-    assert_eq!(applied.status.code(), Some(0), "case {index}: {applied:?}");
+    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+  }
+  assert_eq!(
+    fs::read_to_string(&file).expect("read back"),
+    "fn f() = swap(two, one) + bar(1, x + 2)\n"
+  );
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[allow(
+  clippy::type_complexity,
+  reason = "table of (tag, rules, file, source, expected) cases"
+)]
+fn migrate_ast_grep_nested_same_name_matches_rewrite_bottom_up() {
+  let dir = temp_dir("astgrep-nested-same-name");
+  // Each case lists one (pattern, fix) ast-grep rule per file,
+  // applied in order.
+  let cases: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
+    (
+      "wrap",
+      &[("wrap($X)", "box($X)")],
+      "main.tg",
+      "fn f() = wrap(wrap(42))\nfn g() = wrap(wrap(wrap(1)))\n",
+      "fn f() = box(box(42))\nfn g() = box(box(box(1)))\n",
+    ),
+    (
+      "swap",
+      &[("swap($A, $B)", "swap($B, $A)")],
+      "main.tg",
+      "fn f() = swap(1, 2)\nfn g() = swap(swap(1, 2), 3)\n",
+      "fn f() = swap(2, 1)\nfn g() = swap(3, swap(2, 1))\n",
+    ),
+    (
+      "jsx",
+      &[
+        ("<OldBox>$X</OldBox>", "<NewBox>$X</NewBox>"),
+        ("<OldBox />", "<NewBox />"),
+      ],
+      "main.tgx",
+      "let el = <OldBox><OldBox /></OldBox>\n",
+      "let el = <NewBox><NewBox /></NewBox>\n",
+    ),
+    (
+      "jsx-paired",
+      &[("<OldBox>$X</OldBox>", "<NewBox>$X</NewBox>")],
+      "main.tgx",
+      "let a = <OldBox><OldBox>hi</OldBox></OldBox>\n",
+      "let a = <NewBox><NewBox>hi</NewBox></NewBox>\n",
+    ),
+  ];
+  for (index, (tag, rules, file_name, source, expected)) in cases.iter().enumerate() {
+    let case_dir = dir.join(tag);
+    let file = case_dir.join(file_name);
+    write(&file, source);
+    for (rule_index, (pattern, fix)) in rules.iter().enumerate() {
+      let rule_file = case_dir.join(format!("rule{rule_index}.yaml"));
+      write(&rule_file, &ast_grep_rule("rewrite", pattern, fix));
+      let applied = sumu()
+        .args([
+          "migrate",
+          &rule_file.to_string_lossy(),
+          &file.to_string_lossy(),
+        ])
+        .output()
+        .expect("run sumu migrate");
+      assert_eq!(applied.status.code(), Some(0), "case {index}: {applied:?}");
+    }
     assert_eq!(
       fs::read_to_string(&file).expect("read back"),
       *expected,
@@ -336,12 +356,12 @@ fn migrate_grit_nested_same_name_matches_rewrite_bottom_up() {
 }
 
 #[test]
-fn migrate_grit_nested_call_arguments_keep_paren_balance() {
-  let dir = temp_dir("grit-nested");
-  let rule_file = dir.join("swap.grit");
+fn migrate_ast_grep_nested_call_arguments_keep_paren_balance() {
+  let dir = temp_dir("astgrep-nested");
+  let rule_file = dir.join("swap.yaml");
   write(
     &rule_file,
-    "`fetchData($url, $opts)` => `request($opts, $url)`\n",
+    &ast_grep_rule("swap", "fetchData($URL, $OPTS)", "request($OPTS, $URL)"),
   );
   let cases = [
     (
@@ -375,13 +395,15 @@ fn migrate_grit_nested_call_arguments_keep_paren_balance() {
 }
 
 #[test]
-fn migrate_grit_unwrap_capture_stays_within_assignment() {
-  // Grit captures are bounded at a top-level `=` (7df4761), so `$x`
-  // binds `foo` alone here — not `let v = foo` — and the rewrite is
-  // applied: `let v = unwrap(foo)` parses.
-  let dir = temp_dir("grit-unwrap-eq");
-  let rule_file = dir.join("unwrap.grit");
-  write(&rule_file, "`$x.unwrap()` => `unwrap($x)`\n");
+fn migrate_ast_grep_unwrap_capture_stays_within_assignment() {
+  // The `$X` capture binds `foo` alone here — not `let v = foo` —
+  // and the rewrite is applied: `let v = unwrap(foo)` parses.
+  let dir = temp_dir("astgrep-unwrap-eq");
+  let rule_file = dir.join("unwrap.yaml");
+  write(
+    &rule_file,
+    &ast_grep_rule("unwrap", "$X.unwrap()", "unwrap($X)"),
+  );
   let file = dir.join("main.tg");
   write(
     &file,
@@ -405,13 +427,16 @@ fn migrate_grit_unwrap_capture_stays_within_assignment() {
 
 #[test]
 fn migrate_refuses_a_rewrite_that_does_not_parse() {
-  let dir = temp_dir("grit-refuse");
-  let rule_file = dir.join("unwrap.grit");
+  let dir = temp_dir("astgrep-refuse");
+  let rule_file = dir.join("unwrap.yaml");
   // The replacement itself breaks the syntax (`unwrap(foo +)`):
-  // captures no longer cross the `=` (see the test above), so a
-  // refusal case needs a rewrite whose output truly does not parse.
-  // The diagnostic-multiset gate in `report_result` must refuse it.
-  write(&rule_file, "`$x.unwrap()` => `unwrap($x +)`\n");
+  // the fix template parses as a pattern on its own, but its output
+  // truly does not parse. The diagnostic-multiset gate in
+  // `report_result` must refuse it.
+  write(
+    &rule_file,
+    &ast_grep_rule("unwrap", "$X.unwrap()", "unwrap($X +)"),
+  );
   let file = dir.join("main.tg");
   let source = "fn load(foo: Option<Int>) -> Int {\n  let v = foo.unwrap()\n  v\n}\n";
   write(&file, source);

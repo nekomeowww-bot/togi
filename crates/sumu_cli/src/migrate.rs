@@ -8,7 +8,7 @@ use std::{
 
 use crate::fmt::{collect_files, file_kind_for};
 
-/// Run a codemod migration (built-in name or `.grit` rule file).
+/// Run a codemod migration (built-in name or ast-grep `.yaml` / `.yml` rule file).
 #[derive(clap::Args)]
 pub struct MigrateArgs {
   /// Only report files that would change (exit 1)
@@ -23,7 +23,7 @@ pub struct MigrateArgs {
   /// New name (`rename-ident` only)
   #[arg(long)]
   pub to: Option<String>,
-  /// Migration name or `.grit` rule file; a `.tg`/`.tgx` file or an
+  /// Migration name or ast-grep rule file (`.yaml` / `.yml`); a `.tg`/`.tgx` file or an
   /// existing directory here instead discovers `@deprecated`
   /// replacements in the targets (bare `sumu migrate <path>`)
   pub name: Option<String>,
@@ -36,6 +36,34 @@ pub struct MigrateArgs {
   clippy::needless_pass_by_value,
   reason = "clap dispatch consumes the parsed args"
 )]
+/// Loads the ast-grep rule named by `name` when it is a `.yaml`/`.yml`
+/// file and not a built-in migration; `None` otherwise.
+fn load_ast_grep_rule(
+  canonical: &str,
+  name: &str,
+) -> Result<Option<sumu_migrate::AstGrepRule>, ExitCode> {
+  let is_rule_file = Path::new(name)
+    .extension()
+    .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"));
+  if sumu_migrate::migration_by_name(canonical).is_some() || !is_rule_file {
+    return Ok(None);
+  }
+  let rule_text = match fs::read_to_string(name) {
+    Ok(text) => text,
+    Err(error) => {
+      togi_cli::report::print_error(format!("cannot read ast-grep rule {name}"), error);
+      return Err(ExitCode::from(2));
+    },
+  };
+  match sumu_migrate::parse_astgrep_rule(&rule_text) {
+    Ok(rule) => Ok(Some(rule)),
+    Err(error) => {
+      togi_cli::report::print_message(&format!("cannot parse ast-grep rule {name}: {error}"));
+      Err(ExitCode::from(2))
+    },
+  }
+}
+
 pub fn migrate(args: MigrateArgs) -> ExitCode {
   let MigrateArgs {
     check,
@@ -58,10 +86,10 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
   };
   // Bare `sumu migrate <path>...`: when the first positional is a
   // `.tg`/`.tgx` path or an existing directory rather than a migration
-  // name or `.grit` rule file, there is no migration to name — the
+  // name or ast-grep rule file, there is no migration to name — the
   // `@deprecated` replacements declared in the targets themselves are
   // discovered and applied. Built-in names (and the `rename` alias)
-  // keep their meaning even if a same-named path exists, and `.grit`
+  // keep their meaning even if a same-named path exists, and ast-grep
   // rule files are never source targets, so the named and rule-file
   // invocations are unchanged.
   let (name, paths) = if is_bare_migrate_target(&name) {
@@ -81,30 +109,11 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
   } else {
     name.as_str()
   };
-  let grit_rule = if sumu_migrate::migration_by_name(canonical).is_none()
-    && (Path::new(name.as_str())
-      .extension()
-      .is_some_and(|ext| ext.eq_ignore_ascii_case("grit"))
-      || Path::new(name.as_str()).is_file())
-  {
-    let rule_text = match fs::read_to_string(name.as_str()) {
-      Ok(text) => text,
-      Err(error) => {
-        togi_cli::report::print_error(format!("cannot read grit rule {name}"), error);
-        return ExitCode::from(2);
-      },
-    };
-    match sumu_migrate::parse_grit_rule(&rule_text) {
-      Ok(rule) => Some(rule),
-      Err(error) => {
-        togi_cli::report::print_message(&format!("cannot parse grit rule {name}: {error}"));
-        return ExitCode::from(2);
-      },
-    }
-  } else {
-    None
+  let ast_grep_rule = match load_ast_grep_rule(canonical, name) {
+    Ok(rule) => rule,
+    Err(code) => return code,
   };
-  if grit_rule.is_none() && sumu_migrate::migration_by_name(canonical).is_none() {
+  if ast_grep_rule.is_none() && sumu_migrate::migration_by_name(canonical).is_none() {
     eprintln!("error: unknown migration '{name}' (run `sumu migrate --list`)");
     return ExitCode::from(2);
   }
@@ -130,13 +139,20 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
   // nearest `package.json` root, else the file's directory) instead
   // of file by file. Only targets are written; sibling modules are
   // read-only context for resolving the declaring module.
-  if grit_rule.is_none() && canonical == sumu_migrate::DEPRECATED_REPLACEMENTS_NAME {
+  if ast_grep_rule.is_none() && canonical == sumu_migrate::DEPRECATED_REPLACEMENTS_NAME {
     return migrate_package(&files, canonical, check);
   }
   let mut io_error = false;
   let mut differs = false;
   for file in &files {
-    match migrate_file(file, canonical, name, &options, grit_rule.as_ref(), check) {
+    match migrate_file(
+      file,
+      canonical,
+      name,
+      &options,
+      ast_grep_rule.as_ref(),
+      check,
+    ) {
       Ok(MigrateOutcome::Clean) => {},
       Ok(MigrateOutcome::Differs | MigrateOutcome::Refused) => differs = true,
       Ok(MigrateOutcome::IoError) => io_error = true,
@@ -154,7 +170,7 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
 
 /// Whether the first positional already names a migration target — a
 /// `.tg`/`.tgx` file path or an existing directory — rather than a
-/// built-in migration name, its `rename` alias, or a `.grit` rule
+/// built-in migration name, its `rename` alias, or an ast-grep rule
 /// file, so `sumu migrate <path>` runs in bare discovery mode.
 fn is_bare_migrate_target(name: &str) -> bool {
   if sumu_migrate::migration_by_name(name).is_some() {
@@ -179,7 +195,7 @@ fn migrate_file(
   canonical: &str,
   name: &str,
   options: &sumu_migrate::MigrationOptions,
-  grit_rule: Option<&sumu_migrate::GritRule>,
+  ast_grep_rule: Option<&sumu_migrate::AstGrepRule>,
   check: bool,
 ) -> Result<MigrateOutcome, ExitCode> {
   let source = match fs::read_to_string(file) {
@@ -193,8 +209,8 @@ fn migrate_file(
     eprintln!("error: {} is not a .tg or .tgx file", file.display());
     return Ok(MigrateOutcome::IoError);
   };
-  let result = if let Some(rule) = grit_rule {
-    sumu_migrate::apply_grit_rule(rule, &source, kind)
+  let result = if let Some(rule) = ast_grep_rule {
+    rule.apply(&source, kind)
   } else if let Some(result) =
     sumu_migrate::apply_migration_with_options(canonical, &source, kind, options)
   {

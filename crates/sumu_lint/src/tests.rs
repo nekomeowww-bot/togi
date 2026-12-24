@@ -240,7 +240,7 @@ fn architecture_denies_imports_and_effects_as_errors() {
                 fn fetchData() -> String with Async + Js = [React, Panel]\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   };
   let diags = lint_with(source, "src/domain/main.tg", config);
   assert_eq!(diags.len(), 4, "{diags:?}");
@@ -259,7 +259,7 @@ fn architecture_ignores_files_outside_the_glob() {
   let source = "import React from 'react'\nfn fetchData() = React\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   };
   assert_eq!(lint_with(source, "src/ui/main.tg", config), Vec::new());
 }
@@ -270,21 +270,21 @@ fn architecture_suppression_needs_a_reason() {
                      fn fetchData() -> String with Js = 'x'\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   };
   assert!(
     lint_with(with_reason, "src/domain/main.tg", config).is_empty(),
     "{:?}",
     lint_with(with_reason, "src/domain/main.tg", LintConfig {
       architecture_rules: vec![domain_rule()],
-      grit_rules: Vec::new(),
+      ast_grep_rules: Vec::new(),
     })
   );
 
   let without = "#[allow(sumu/architecture)]\nfn fetchData() -> String with Js = 'x'\n";
   let config = LintConfig {
     architecture_rules: vec![domain_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   };
   let diags = lint_with(without, "src/domain/main.tg", config);
   assert_eq!(codes(&diags), vec![ARCHITECTURE_CODE], "{diags:?}");
@@ -300,7 +300,7 @@ fn fixture_rule() -> ArchitectureRule {
 fn arch_diags(source: &str, path: &str) -> Vec<super::LintDiagnostic> {
   lint_with(source, path, LintConfig {
     architecture_rules: vec![fixture_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   })
   .into_iter()
   .filter(|d| d.code == ARCHITECTURE_CODE)
@@ -394,7 +394,7 @@ fn architecture_flags_deep_import_and_imported_effect_alias() {
   let package = togi_db::Package::new(&db, String::new(), vec![effects, widget, deep]);
   let diags: Vec<_> = lint_file(&db, package, deep, &LintConfig {
     architecture_rules: vec![fixture_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   })
   .into_iter()
   .filter(|d| d.code == ARCHITECTURE_CODE)
@@ -441,7 +441,7 @@ fn architecture_legit_config_stays_green() {
   let package = togi_db::Package::new(&db, String::new(), vec![helper, shared]);
   let shared_diags: Vec<_> = lint_file(&db, package, shared, &LintConfig {
     architecture_rules: vec![fixture_rule()],
-    grit_rules: Vec::new(),
+    ast_grep_rules: Vec::new(),
   })
   .into_iter()
   .filter(|d| d.code == ARCHITECTURE_CODE)
@@ -642,22 +642,31 @@ fn lint_diagnostic_converts_to_the_shared_diagnostic() {
   assert_eq!(converted.hint(), None);
 }
 
-fn grit_config(code: &str, severity: Severity, rule: &str) -> super::GritRuleConfig {
-  super::GritRuleConfig {
+fn ast_grep_config(
+  code: &str,
+  severity: Severity,
+  pattern: &str,
+  message: &str,
+) -> super::AstGrepRuleConfig {
+  super::AstGrepRuleConfig {
     code: code.to_owned(),
     severity,
-    rule: sumu_migrate::parse_grit_rule(rule).expect("grit rule parses"),
+    rule: sumu_migrate::parse_astgrep_rule(&format!(
+      "id: test-rule\nmessage: \"{message}\"\nrule:\n  pattern: {pattern}\n"
+    ))
+    .expect("ast-grep rule parses"),
   }
 }
 
 #[test]
-fn grit_rule_reports_registered_diagnostics() {
+fn ast_grep_rule_reports_registered_diagnostics() {
   let config = LintConfig {
     architecture_rules: Vec::new(),
-    grit_rules: vec![grit_config(
+    ast_grep_rules: vec![ast_grep_config(
       "custom/no-panic",
       Severity::Error,
-      "`panic($msg)` => register_diagnostic(\"no panic: $msg\")",
+      "panic($MSG)",
+      "no panic: $MSG",
     )],
   };
   let diags = lint_with("fn f() {\n  panic('boom')\n}\n", "src/main.tg", config);
@@ -676,13 +685,14 @@ fn grit_rule_reports_registered_diagnostics() {
 }
 
 #[test]
-fn grit_rule_suppression_needs_a_reason() {
+fn ast_grep_rule_suppression_needs_a_reason() {
   let config = || LintConfig {
     architecture_rules: Vec::new(),
-    grit_rules: vec![grit_config(
+    ast_grep_rules: vec![ast_grep_config(
       "custom/no-panic",
       Severity::Warning,
-      "`panic($msg)` => register_diagnostic(\"no panic\")",
+      "panic($MSG)",
+      "no panic",
     )],
   };
   let with_reason = "#[allow(custom/no-panic, reason: 'test panic')]\n\
@@ -704,25 +714,25 @@ fn grit_rule_suppression_needs_a_reason() {
 }
 
 #[test]
-fn grit_rules_load_from_package_json() {
-  let dir = std::env::temp_dir().join(format!("sumu-lint-grit-test-{}", std::process::id()));
+fn ast_grep_rules_load_from_package_json() {
+  let dir = std::env::temp_dir().join(format!("sumu-lint-astgrep-test-{}", std::process::id()));
   let _ = std::fs::remove_dir_all(&dir);
   std::fs::create_dir_all(dir.join("rules")).expect("create rules dir");
   std::fs::write(
-    dir.join("rules/no-panic.grit"),
-    "`panic($m)` => register_diagnostic(\"no panic\")\n",
+    dir.join("rules/no-panic.yaml"),
+    "id: no-panic\nmessage: \"no panic\"\nrule:\n  pattern: panic($M)\n",
   )
   .expect("write rule");
   std::fs::write(
-    dir.join("rules/old-api.grit"),
-    "`oldApi()` => register_diagnostic(\"old api\")\n",
+    dir.join("rules/old-api.yml"),
+    "id: old-api\nmessage: \"old api\"\nrule:\n  pattern: oldApi()\n",
   )
   .expect("write rule");
   let text = "{\"togi\":{\"lint\":{\"rules\":[\
-    \"./rules/no-panic.grit\",\
-    {\"file\":\"./rules/old-api.grit\",\"code\":\"custom/deprecated-old\",\"severity\":\"warning\"},\
-    \"./rules/missing.grit\"]}}}";
-  let rules = super::grit_rules_from_package_json(text, &dir);
+    \"./rules/no-panic.yaml\",\
+    {\"file\":\"./rules/old-api.yml\",\"code\":\"custom/deprecated-old\",\"severity\":\"warning\"},\
+    \"./rules/missing.yaml\"]}}}";
+  let rules = super::ast_grep_rules_from_package_json(text, &dir);
   assert_eq!(rules.len(), 2, "{rules:?}");
   assert_eq!(rules[0].code, "custom/no-panic");
   assert_eq!(rules[0].severity, Severity::Error);

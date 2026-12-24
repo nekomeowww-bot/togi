@@ -306,15 +306,15 @@ fn lint_unnecessary_mut_allows_mutating_method_calls() {
 }
 
 #[test]
-fn lint_loads_project_grit_rules_from_package_json() {
-  let dir = temp_dir("grit-rules");
+fn lint_loads_project_ast_grep_rules_from_package_json() {
+  let dir = temp_dir("astgrep-rules");
   write(
     &dir.join("package.json"),
-    "{\"togi\":{\"lint\":{\"rules\":[\"./rules/no-panic.grit\"]}}}",
+    "{\"togi\":{\"lint\":{\"rules\":[\"./rules/no-panic.yaml\"]}}}",
   );
   write(
-    &dir.join("rules/no-panic.grit"),
-    "`panic($msg)` => register_diagnostic(\"no panic: $msg\")\n",
+    &dir.join("rules/no-panic.yaml"),
+    "id: no-panic\nmessage: \"no panic: $MSG\"\nrule:\n  pattern: panic($MSG)\n",
   );
   let file = dir.join("main.tg");
   write(&file, "fn f() {\n  panic('boom')\n}\n");
@@ -326,7 +326,7 @@ fn lint_loads_project_grit_rules_from_package_json() {
   let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
   assert!(
     !output.status.success(),
-    "an error-severity grit finding must fail lint: {stdout}"
+    "an error-severity ast-grep finding must fail lint: {stdout}"
   );
   assert!(stdout.contains("\"code\":\"custom/no-panic\""), "{stdout}");
   assert!(stdout.contains("\"severity\":\"error\""), "{stdout}");

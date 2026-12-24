@@ -14,5 +14,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ast-grep-config.workspace = true
+ast-grep-core.workspace = true
+serde.workspace = true
 togi_syntax.workspace = true
 togi_db.workspace = true

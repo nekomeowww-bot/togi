@@ -7,21 +7,25 @@
 //! splices the edits back into the original source. Text outside an
 //! edit range is preserved byte for byte.
 
-pub use grit::{
-  GritClause,
-  GritConstraint,
-  GritConstraintOp,
-  GritDiagnostic,
-  GritRule,
-  apply_grit_rule,
-  parse_grit_rule,
-};
+pub use astgrep_rule::{AstGrepRule, parse_astgrep_rule};
 /// Re-exported for migration callers.
 pub use togi_syntax::FileKind as MigrationFileKind;
-use togi_syntax::FileKind;
+use togi_syntax::{FileKind, TextRange};
 
-/// GritQL rewrite rules (`sumu migrate <file>.grit`, ADR-0034).
-pub mod grit;
+/// ast-grep adapter over togi's rowan CST (`ast-grep-core` rules).
+pub mod astgrep;
+/// ast-grep YAML rewrite rules (`sumu migrate <file>.yaml`, ADR-0040).
+pub mod astgrep_rule;
+
+/// One diagnostic registered by an ast-grep rule match: the
+/// interpolated message and the matched source range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleDiagnostic {
+  /// The message with `$name` captures substituted.
+  pub message: String,
+  /// The source range the pattern matched.
+  pub range: TextRange,
+}
 
 /// The built-in migration applying `@deprecated` replacements; also
 /// what bare `sumu migrate <file-or-dir>...` discovers and applies.

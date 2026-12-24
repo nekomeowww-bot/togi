@@ -91,6 +91,10 @@ jsonc-parser = { version = "=0.34.2", features = ["serde", "serde_json"] }
 # walkdir: pinned exactly to the version already in Cargo.lock.
 walkdir = "=2.5.1"
 
+# ast-grep (grit → ast-grep migration): pinned exactly to one version; bump together.
+ast-grep-core = "=0.51.4"
+ast-grep-config = "=0.51.4"
+
 anyhow = "1.0.104"
 miette = { version = "7.6.0", features = ["fancy"] }
 clap = { version = "4.6.10", features = ["derive"] }

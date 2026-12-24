@@ -50,10 +50,10 @@
 //! - `sumu/barrel-reexport`: a pedantic warning at a plain
 //!   `export * from '…'` barrel whose target another module also
 //!   imports directly (ADR-0031).
-//! - Project `GritQL` rules (ADR-0034): `.grit` files listed in
-//!   `togi.lint.rules` of the nearest `package.json`, whose
-//!   `register_diagnostic` clauses report under their configured code
-//!   (default `custom/<file stem>`, error severity).
+//! - Project ast-grep rules: `.yaml` / `.yml` files listed in
+//!   `togi.lint.rules` of the nearest `package.json`, whose matches
+//!   report under their configured code (default
+//!   `custom/<file stem>`, error severity).
 //!
 //! A diagnostic can be suppressed with
 //! `#[allow(<rule>, reason: '...')]` on the enclosing item; a non-empty
@@ -164,7 +164,7 @@ impl std::fmt::Display for Severity {
 /// One lint finding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LintDiagnostic {
-  /// The rule code, e.g. `sumu/naming` or a project grit rule's
+  /// The rule code, e.g. `sumu/naming` or a project ast-grep rule's
   /// `custom/<stem>` (or its declared `code`).
   pub code: String,
   /// Whether this is a warning or an error.
@@ -278,26 +278,26 @@ impl ArchitectureRule {
 }
 
 /// Linter settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LintConfig {
   /// Architecture rules; when empty, the nearest `package.json` above the
   /// file (when it is on disk under `package.root`) is consulted.
   pub architecture_rules: Vec<ArchitectureRule>,
-  /// Project `GritQL` rules; when empty, `togi.lint.rules` of the nearest
+  /// Project ast-grep rules; when empty, `togi.lint.rules` of the nearest
   /// `package.json` above the file is consulted the same way.
-  pub grit_rules: Vec<GritRuleConfig>,
+  pub ast_grep_rules: Vec<AstGrepRuleConfig>,
 }
 
-/// One project `GritQL` lint rule (ADR-0034): a `.grit` file whose
-/// `register_diagnostic` clauses become diagnostics under `code`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GritRuleConfig {
+/// One project ast-grep lint rule: a `.yaml` / `.yml` file whose
+/// matches become diagnostics under `code`.
+#[derive(Debug, Clone)]
+pub struct AstGrepRuleConfig {
   /// The diagnostic code, e.g. `custom/no-panic`.
   pub code: String,
   /// The severity findings are reported at (errors by default).
   pub severity: Severity,
   /// The parsed rule.
-  pub rule: sumu_migrate::GritRule,
+  pub rule: sumu_migrate::AstGrepRule,
 }
 
 /// Lints one file against every rule.
@@ -345,7 +345,7 @@ pub fn lint_files(
 
 /// Like [`lint_files`], but per file.
 ///
-/// Each file carries its own [`LintConfig`] (architecture/GritQL
+/// Each file carries its own [`LintConfig`] (architecture/ast-grep
 /// rules are resolved per file path by some callers). The
 /// verification receipt is still shared across the batch. Results
 /// are in input order.
@@ -412,10 +412,10 @@ fn lint_file_with_receipt(
       rules::architecture::architecture_rule_glob_errors(&config.architecture_rules),
     )
   };
-  let grit_rules = if config.grit_rules.is_empty() {
-    grit_rules_for_db_file(package.root(db), &file_path)
+  let ast_grep_rules = if config.ast_grep_rules.is_empty() {
+    ast_grep_rules_for_db_file(package.root(db), &file_path)
   } else {
-    config.grit_rules.clone()
+    config.ast_grep_rules.clone()
   };
   let mut state = State {
     allows: collect_allows(&root),
@@ -458,7 +458,7 @@ fn lint_file_with_receipt(
     state.push(diagnostic);
   }
   check_anti_slop(&root, &mut state);
-  check_grit_rules(db, file, &grit_rules, &mut state);
+  check_ast_grep_rules(db, file, &ast_grep_rules, &mut state);
   state.diagnostics.sort_by(|a, b| {
     (u32::from(a.range.start()), &a.code, &a.message).cmp(&(
       u32::from(b.range.start()),
@@ -478,8 +478,8 @@ use allow::{State, check_placeholder_reasons, collect_allows};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
   architecture::{architecture_config_for_db_file, check_architecture},
+  astgrep::{ast_grep_rules_for_db_file, check_ast_grep_rules},
   contracts::{check_unproven_contracts, has_contract_attributes},
-  grit::{check_grit_rules, grit_rules_for_db_file},
   naming::check_naming,
   pedantic_copy::check_pedantic_copies,
   tsdoc::check_tsdoc,
@@ -487,7 +487,7 @@ use rules::{
 };
 pub use rules::{
   architecture::{architecture_rules_for_path, architecture_rules_from_package_json},
-  grit::{grit_rules_for_path, grit_rules_from_package_json},
+  astgrep::{ast_grep_rules_for_path, ast_grep_rules_from_package_json},
 };
 
 /// Decodes a togi / JSON-ish string token (`'...'`, `"..."`, raw forms)

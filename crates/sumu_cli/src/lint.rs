@@ -99,7 +99,7 @@ fn collect_findings(
     .map(|(index, file)| {
       (index, file_ids[index], sumu_lint::LintConfig {
         architecture_rules: sumu_lint::architecture_rules_for_path(file),
-        grit_rules: Vec::new(),
+        ast_grep_rules: Vec::new(),
       })
     })
     .collect();
