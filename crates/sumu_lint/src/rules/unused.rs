@@ -131,6 +131,20 @@ pub fn collect_usages(root: &TogiSyntaxNode, state: &mut State) {
           }
         }
       },
+      TogiSyntaxKind::TOGI_VARIANT_PATTERN => {
+        // `StoreError::InvalidInput(msg)` in a pattern refers to the enum
+        // via its first path segment. Nested bindings are visited separately
+        // as identifier patterns above, so a snake_case binding named like
+        // an import still does not count as a use.
+        if let Some(pattern) = togi_syntax::TogiVariantPattern::cast(node.clone()) {
+          let segments = pattern.segments();
+          if let Some(first) = (&segments).into_iter().next().and_then(Result::ok)
+            && let Some(name_node) = first.as_togi_name()
+          {
+            state.references.push(name_info(name_node));
+          }
+        }
+      },
       _ => {},
     }
   }

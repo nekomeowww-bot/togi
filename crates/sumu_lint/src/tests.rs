@@ -158,6 +158,27 @@ fn unused_import_warns_for_value_type_and_namespace() {
 }
 
 #[test]
+fn unused_import_not_flagged_for_enum_used_only_in_variant_pattern() {
+  let source = "import { Entry, StoreError, unusedHelper } from './store.tg'\n\
+                fn route(result) {\n  match result {\n    Ok(entry) => entry,\n    Err(StoreError::InvalidInput(msg)) => msg,\n    Err(StoreError::NotFound(msg)) => msg,\n    StoreError::InvalidInput(msg) | StoreError::NotFound(msg) => msg,\n    _ => 'other',\n  }\n}\n";
+  let diags = lint(source, "main.tg");
+  let names: Vec<String> = diags
+    .iter()
+    .filter(|d| d.code == UNUSED_IMPORT_CODE)
+    .map(|d| d.message.clone())
+    .collect();
+  assert!(
+    !names.iter().any(|m| m.contains("StoreError")),
+    "{names:?} {diags:?}"
+  );
+  assert!(names.iter().any(|m| m.contains("Entry")), "{names:?}");
+  assert!(
+    names.iter().any(|m| m.contains("unusedHelper")),
+    "{names:?}"
+  );
+}
+
+#[test]
 fn used_import_via_jsx_component_is_not_flagged() {
   let source = "import { Card } from './card.tgx'\nfn page() = <Card />\n";
   assert!(
