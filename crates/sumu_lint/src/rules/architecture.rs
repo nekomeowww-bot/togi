@@ -120,6 +120,12 @@ pub fn architecture_config_from_package_json(text: &str, source: &str) -> Archit
     ));
     return load;
   };
+  // Only a present rules section is validated: an ordinary
+  // package.json (no `togi.rules`, no top-level `rules`, no rule
+  // fields under `togi`) carries no architecture configuration and
+  // must not be read as a rule missing its `files` glob. The
+  // root-as-a-rule fallback is gone for the same reason: npm
+  // manifests legitimately carry a top-level `files` list.
   let mut saw_rules = false;
   if let Some(togi) = root.get("togi") {
     match togi {
@@ -129,7 +135,9 @@ pub fn architecture_config_from_package_json(text: &str, source: &str) -> Archit
           load
             .rules
             .extend(rules_from_value(rules_value, source, &mut load.errors));
-        } else {
+        } else if has_rule_fields(fields) {
+          // `togi` itself written as a single rule object.
+          saw_rules = true;
           load
             .rules
             .extend(rule_from_object(fields, source, &mut load.errors));
@@ -145,16 +153,13 @@ pub fn architecture_config_from_package_json(text: &str, source: &str) -> Archit
       )),
     }
   }
-  if !saw_rules && load.errors.is_empty() {
-    if let Some(rules_value) = root.get("rules") {
-      load
-        .rules
-        .extend(rules_from_value(rules_value, source, &mut load.errors));
-    } else {
-      load
-        .rules
-        .extend(rule_from_object(root, source, &mut load.errors));
-    }
+  if !saw_rules
+    && load.errors.is_empty()
+    && let Some(rules_value) = root.get("rules")
+  {
+    load
+      .rules
+      .extend(rules_from_value(rules_value, source, &mut load.errors));
   }
   load
 }
@@ -168,6 +173,21 @@ pub fn architecture_config_from_package_json(text: &str, source: &str) -> Archit
 #[must_use]
 pub fn architecture_rules_from_package_json(text: &str) -> Vec<ArchitectureRule> {
   architecture_config_from_package_json(text, "package.json").rules
+}
+
+/// Whether an object's fields carry any rule key, i.e. the object
+/// was written as a (single) rule rather than as unrelated config
+/// that happens to share the `togi` namespace.
+fn has_rule_fields(fields: &serde_json::Map<String, Json>) -> bool {
+  [
+    "files",
+    "denyImports",
+    "deny_imports",
+    "denyEffects",
+    "deny_effects",
+  ]
+  .iter()
+  .any(|key| fields.contains_key(*key))
 }
 
 fn rules_from_value(value: &Json, source: &str, errors: &mut Vec<String>) -> Vec<ArchitectureRule> {

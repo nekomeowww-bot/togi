@@ -510,6 +510,28 @@ fn architecture_invalid_package_json_is_diagnosed_not_silent() {
 }
 
 #[test]
+fn architecture_package_json_without_rules_is_clean() {
+  // A package.json with no architecture rules section (an ordinary
+  // npm manifest, other `togi` config, an npm `files` list) must not
+  // be read as a rule missing its `files` glob.
+  let source = "fn f(x: Int) -> Int = x + 1\n";
+  for (tag, text) in [
+    (
+      "minimal",
+      r#"{"name":"eval-lab-2","version":"0.1.0","type":"module"}"#,
+    ),
+    ("togi-other", r#"{"name":"x","togi":{"lint":{"rules":[]}}}"#),
+    ("npm-files", r#"{"name":"x","files":["dist"]}"#),
+  ] {
+    let diags = lint_on_disk_package_json(text, source, tag);
+    assert!(
+      diags.iter().all(|d| d.code != ARCHITECTURE_CODE),
+      "config case {tag} has no rules section and must stay clean: {diags:?}"
+    );
+  }
+}
+
+#[test]
 fn architecture_bom_package_json_rules_are_honoured() {
   // A BOM-prefixed package.json is read (its rules enforced), not
   // silently dropped.
