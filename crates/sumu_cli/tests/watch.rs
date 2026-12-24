@@ -45,6 +45,8 @@ fn build_watch_rebuilds_on_change_and_exits_after_max_cycles() {
   write(&dir, "src/main.tg", "console.log('v1')\n");
   let source = dir.join("src/main.tg");
   let writer = std::thread::spawn(move || {
+    // Slack, not budget: `--max-cycles 1` below counts rebuilds, so
+    // idle polls before this write must not consume it.
     std::thread::sleep(std::time::Duration::from_millis(400));
     fs::write(&source, "console.log('v2')\n").unwrap();
   });
@@ -53,7 +55,7 @@ fn build_watch_rebuilds_on_change_and_exits_after_max_cycles() {
     .arg(&dir)
     .arg("--watch")
     .arg("--max-cycles")
-    .arg("15")
+    .arg("1")
     .output()
     .unwrap();
   writer.join().unwrap();
@@ -86,6 +88,9 @@ fn build_watch_rebuilds_on_second_inplace_overwrite() {
   write(&dir, "src/main.tg", "console.log('v1')\n");
   let source = dir.join("src/main.tg");
   let writer = std::thread::spawn(move || {
+    // Slack, not budget (see above): this slow pace is the regression
+    // case — under tick counting the watcher exited before v2 landed.
+    // `--max-cycles 2` allows exactly the two rebuilds below.
     std::thread::sleep(std::time::Duration::from_millis(400));
     fs::write(&source, "console.log('v2')\n").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -96,7 +101,7 @@ fn build_watch_rebuilds_on_second_inplace_overwrite() {
     .arg(&dir)
     .arg("--watch")
     .arg("--max-cycles")
-    .arg("30")
+    .arg("2")
     .output()
     .unwrap();
   writer.join().unwrap();

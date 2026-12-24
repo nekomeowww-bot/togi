@@ -11,8 +11,8 @@ use notify::{Event, RecursiveMode, Watcher as _};
 use togi_cli::build::build;
 use togi_syntax::FileKind;
 
-/// One `--max-cycles` tick: the bounded wait for a relevant event. With no
-/// `--max-cycles` the watch blocks indefinitely instead of ticking.
+/// Poll interval for the fingerprint sweep: the loop always ticks on this
+/// bound so missed/coalesced notify events are still caught, in every mode.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Quiet window after the first relevant event during which further events
@@ -61,37 +61,22 @@ enum WaitOutcome {
   Disconnected,
 }
 
-/// Block until an event touches a `.tg`/`.tgx` path. `timeout` bounds the
-/// wait when `--max-cycles` is in effect; `None` blocks forever. Events for
-/// other paths and notify-level errors are skipped, matching the old
-/// tolerance for entries vanishing mid-scan.
-fn wait_for_relevant(
-  rx: &Receiver<notify::Result<Event>>,
-  timeout: Option<Duration>,
-) -> WaitOutcome {
-  match timeout {
-    None => loop {
-      match rx.recv() {
-        Ok(Ok(event)) if is_relevant(&event) => return WaitOutcome::Relevant,
-        Ok(_) => {},
-        Err(_) => return WaitOutcome::Disconnected,
-      }
-    },
-    Some(timeout) => {
-      let deadline = Instant::now() + timeout;
-      loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-          return WaitOutcome::TimedOut;
-        }
-        match rx.recv_timeout(remaining) {
-          Ok(Ok(event)) if is_relevant(&event) => return WaitOutcome::Relevant,
-          Ok(_) => {},
-          Err(RecvTimeoutError::Timeout) => return WaitOutcome::TimedOut,
-          Err(RecvTimeoutError::Disconnected) => return WaitOutcome::Disconnected,
-        }
-      }
-    },
+/// Block until an event touches a `.tg`/`.tgx` path or `timeout` elapses.
+/// Events for other paths and notify-level errors are skipped, matching
+/// the old tolerance for entries vanishing mid-scan.
+fn wait_for_relevant(rx: &Receiver<notify::Result<Event>>, timeout: Duration) -> WaitOutcome {
+  let deadline = Instant::now() + timeout;
+  loop {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+      return WaitOutcome::TimedOut;
+    }
+    match rx.recv_timeout(remaining) {
+      Ok(Ok(event)) if is_relevant(&event) => return WaitOutcome::Relevant,
+      Ok(_) => {},
+      Err(RecvTimeoutError::Timeout) => return WaitOutcome::TimedOut,
+      Err(RecvTimeoutError::Disconnected) => return WaitOutcome::Disconnected,
+    }
   }
 }
 
@@ -211,17 +196,18 @@ pub fn build_watch(
   let mut last = build(path, out_dir, json);
   println!("watching {}...", label.display());
   let _ = std::io::stdout().flush();
-  if max_cycles == Some(0) {
-    return last;
-  }
+  // `--max-cycles 0` means unlimited, matching the help text; `None`
+  // (flag absent) is unlimited too. A cycle is one rebuild triggered by
+  // a detected change, never an idle poll tick.
+  let limit = max_cycles.filter(|&max| max != 0);
   let mut cycles = 0_usize;
   loop {
     // Always tick: notify events are the fast path, but the
     // per-tick fingerprint comparison is what catches in-place
     // overwrites the watcher coalesces or drops (e.g. a second
-    // same-length rewrite a second after the first). `max_cycles`
-    // still bounds the number of ticks.
-    match wait_for_relevant(&rx, Some(POLL_INTERVAL)) {
+    // same-length rewrite a second after the first), including in
+    // unlimited mode.
+    match wait_for_relevant(&rx, POLL_INTERVAL) {
       WaitOutcome::Relevant => {
         drain_events(&rx);
       },
@@ -237,10 +223,10 @@ pub fn build_watch(
       last = build(path, out_dir, json);
       println!("rebuilt {}...", label.display());
       let _ = std::io::stdout().flush();
-    }
-    cycles += 1;
-    if max_cycles.is_some_and(|max| cycles >= max) {
-      break;
+      cycles += 1;
+      if limit.is_some_and(|max| cycles >= max) {
+        break;
+      }
     }
   }
   last
