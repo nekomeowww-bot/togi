@@ -156,6 +156,17 @@ impl<'a> ModuleChecker<'a> {
     let mut diagnostics = map_diagnostics(&result.diagnostics, &spans);
     diagnostics.extend(self.projection_diagnostics(&result.probe_types));
     diagnostics.extend(self.boundary_probe_diagnostics(&result.probe_types));
+    // The same finding can be produced by two interactions over
+    // one value (a detached boundary and the enclosing sequence's
+    // annotated binding): collapse identical span+message
+    // duplicates, keeping the first.
+    let mut seen: FxHashSet<(u32, u32, String)> = FxHashSet::default();
+    diagnostics.retain(|diagnostic| {
+      let (start, end) = diagnostic.range().map_or((0, 0), |range| {
+        (u32::from(range.start()), u32::from(range.end()))
+      });
+      seen.insert((start, end, diagnostic.message().to_owned()))
+    });
     diagnostics
   }
 

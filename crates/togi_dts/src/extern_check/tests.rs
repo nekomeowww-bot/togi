@@ -1529,3 +1529,204 @@ fn s7_54_index_signature_read_is_undefined_checked() {
     "index-signature read into Int must error, got {diagnostics:?}"
   );
 }
+
+#[test]
+fn unwrap_or_on_nullable_extern_value_passes() {
+  // #3: `url.searchParams.get('id')` is `string | null` in TS, so
+  // `.unwrapOr('none')` must lower to `??`, not a literal
+  // `.unwrapOr` call (TS2339 on `string`).
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let url = new URL('http://example.com/?id=7')\n\
+     \x20 url.searchParams.get('id').unwrapOr('none')\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "nullable extern unwrapOr must pass, got {diagnostics:?}"
+  );
+
+  // The bound-to-extern-init form takes the same lowering.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let url = new URL('http://example.com/?id=7')\n\
+     \x20 let id = url.searchParams.get('id')\n\
+     \x20 id.unwrapOr('none')\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "nullable extern variable unwrapOr must pass, got {diagnostics:?}"
+  );
+
+  // A wrong-typed default still reports (the `??` is real).
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let url = new URL('http://example.com/?id=7')\n\
+     \x20 url.searchParams.get('id').unwrapOr(42)\n\
+     }\n",
+  );
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d.code() == EXTERN_TYPE_ERROR_CODE && d.message().contains("TS2322")),
+    "wrong-typed unwrapOr default must report TS2322, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn awaited_result_binding_and_propagate_pass() {
+  // #4: `let r: Result<..> = Promise.resolve(..).await` must keep
+  // the `await` in the shadow boundary (TS2322 `Promise<..>` not
+  // assignable otherwise), and `r?` must unwrap the Result shadow
+  // shape (TS2365 on `r? + 1` otherwise).
+  let diagnostics = check(
+    "export fn f() -> Result<Int, String> with Async + Js {\n\
+     \x20 let r: Result<Int, String> = Promise.resolve(Ok(1)).await\n\
+     \x20 console.log(r? + 1)\n\
+     \x20 Ok(0)\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "awaited Result binding with `r?` must pass, got {diagnostics:?}"
+  );
+
+  // A wrong-typed awaited payload still reports, exactly once.
+  let diagnostics = check(
+    "export fn f() -> Result<Int, String> with Async + Js {\n\
+     \x20 let r: Result<Int, String> = Promise.resolve(Ok('wrong')).await\n\
+     \x20 Ok(0)\n\
+     }\n",
+  );
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostics[0].message()
+  );
+}
+
+#[test]
+fn awaited_tuple_element_return_passes() {
+  // #4: a tuple return mixing a plain extern read with an
+  // `.await`ed extern call must keep the `await` per element.
+  let diagnostics = check(
+    "export fn f() -> (Int, String) with Async + Js {\n\
+     \x20 let resp = fetch('http://example.com').await\n\
+     \x20 (resp.status, resp.text().await)\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "awaited tuple element must pass, got {diagnostics:?}"
+  );
+}
+
+/// Runs the shadow check with a mocked `@types/react` exporting a
+/// real `ReactNode` union and ref types, plus a `libpkg` whose
+/// `obj()` returns a plain object (not a `ReactNode`).
+fn check_react(source: &str) -> Vec<togi_db::Diagnostic> {
+  static COUNTER: AtomicU32 = AtomicU32::new(0);
+  let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let root = std::env::temp_dir().join(format!(
+    "togi-dts-extern-react-test-{}-{unique}",
+    std::process::id()
+  ));
+  let _ = std::fs::remove_dir_all(&root);
+  let react_dir = root.join("node_modules/@types/react");
+  std::fs::create_dir_all(&react_dir).expect("create @types/react");
+  std::fs::write(
+    react_dir.join("index.d.ts"),
+    "export type ReactNode = JSX.Element | string | number | boolean | null | undefined;\n\
+     export interface RefObject<T> { readonly current: T | null }\n\
+     export interface MutableRefObject<T> { current: T }\n\
+     export type RefCallback<T> = (instance: T | null) => void;\n\
+     export type Ref<T> = RefCallback<T> | RefObject<T | null> | null;\n\
+     export declare function useRef<T>(initialValue: T | null): RefObject<T>;\n\
+     export declare function useRef<T>(initialValue: T): MutableRefObject<T>;\n\
+     export interface HTMLInputElement { value: string }\n\
+     declare global {\n\
+       namespace JSX {\n\
+         interface Element {}\n\
+         interface ElementClass {}\n\
+         type ElementType = string | ((props: any) => Element);\n\
+         interface IntrinsicElements {\n\
+           div: { children?: ReactNode };\n\
+           input: { ref?: Ref<HTMLInputElement>; children?: ReactNode };\n\
+         }\n\
+         type LibraryManagedAttributes<C, P> = P;\n\
+       }\n\
+     }\n\
+     export {};\n",
+  )
+  .expect("write react types");
+  let pkg_dir = root.join("node_modules/libpkg");
+  std::fs::create_dir_all(&pkg_dir).expect("create libpkg");
+  std::fs::write(
+    pkg_dir.join("package.json"),
+    "{\"name\":\"libpkg\",\"type\":\"module\",\
+     \"exports\":{\".\":{\"types\":\"./index.d.ts\",\"import\":\"./index.js\"}}}\n",
+  )
+  .expect("write libpkg package.json");
+  std::fs::write(pkg_dir.join("index.js"), "export const obj = () => ({})\n")
+    .expect("write libpkg index.js");
+  std::fs::write(
+    pkg_dir.join("index.d.ts"),
+    "export declare function obj(): { a: number };\n",
+  )
+  .expect("write libpkg types");
+  std::fs::write(
+    root.join("tsconfig.json"),
+    "{\"compilerOptions\":{\"jsx\":\"preserve\",\"types\":[\"react\"]}}\n",
+  )
+  .expect("write tsconfig");
+  let db = Database::default();
+  let file = SourceFile::new(&db, "main.tgx".to_owned(), source.to_owned(), FileKind::Tgx);
+  let package = Package::new(&db, String::new(), vec![file]);
+  let diagnostics = check_module_externs(&db, package, file, &root);
+  let _ = std::fs::remove_dir_all(&root);
+  diagnostics
+}
+
+#[test]
+fn jsx_type_is_react_node_in_shadow() {
+  // #5: `Jsx` must lower to `ReactNode`, not `unknown`: a plain
+  // object crossing a `Jsx` return boundary reports TS2322
+  // (`unknown` would accept anything).
+  let source = "import { obj } from 'libpkg'\n\
+                export fn V() -> Jsx with Js {\n\
+                \x20 obj()\n\
+                }\n";
+  let diagnostics = check_react(source);
+  assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+  assert!(
+    diagnostics[0].message().contains("TS2322"),
+    "expected TS2322, got {}",
+    diagnostics[0].message()
+  );
+
+  // A real element still passes the `Jsx` return.
+  let diagnostics = check_react("export fn V() -> Jsx = <div />\n");
+  assert!(
+    diagnostics.is_empty(),
+    "valid Jsx element must pass, got {diagnostics:?}"
+  );
+}
+
+#[test]
+fn use_ref_none_passes_input_ref() {
+  // #6: `useRef(None)` must not infer `MutableRefObject<undefined>`
+  // in the shadow program, which breaks `<input ref={...}>`.
+  let diagnostics = check_react(
+    "import { useRef } from 'react'\n\
+     export fn Field() -> Jsx with Js {\n\
+     \x20 let inputRef = useRef(None)\n\
+     \x20 <input ref={inputRef} />\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "useRef(None) input ref must pass, got {diagnostics:?}"
+  );
+}

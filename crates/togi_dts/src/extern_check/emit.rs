@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use rustc_hash::FxHashSet;
 use togi_hir::{BinaryOp, Expr, ExprId, ForIterable, IfCondition, PatternId, Statement};
 use togi_syntax::TextRange;
-use togi_types::{Type, TypeData};
+use togi_types::Type;
 
 use super::{
   Builder,
@@ -246,20 +246,12 @@ impl Builder<'_> {
   }
 
   /// Emits `const __togi_bound_N: <T> = <value>;` for a boundary
-  /// interaction (ADR-0019 slice C). An `.await`ed value is emitted
-  /// without the `await`, against the unwrapped target type.
+  /// interaction (ADR-0019 slice C). An `.await`ed value keeps its
+  /// `await` (the boundary type is already the awaited type:
+  /// dropping the `await` would check the `Promise<..>` against
+  /// it); the shadow block is async, so the `await` spells there.
   pub(super) fn emit_boundary(&mut self, value: ExprId, ty: &Type, index: usize) {
-    let (emit_id, target_ty) = match self.ctx.body.exprs.get(value.index()) {
-      Some(Expr::Await(inner)) => {
-        let inner = *inner;
-        let unwrapped = match ty.data() {
-          TypeData::Promise(promise_ty) => (**promise_ty).clone(),
-          _ => ty.clone(),
-        };
-        (inner, unwrapped)
-      },
-      _ => (value, ty.clone()),
-    };
+    let (emit_id, target_ty) = (value, ty.clone());
     let target_text = self.checker.ts_type(&target_ty, &[], false);
     // Audit #54: `const bound: T = <expr>` alone lets tsrs infer
     // a return-only type parameter (`genNoInfer<T>(): T`) from

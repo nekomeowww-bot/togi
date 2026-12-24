@@ -129,7 +129,19 @@ impl ModuleChecker<'_> {
     depth: usize,
   ) -> String {
     if decl.module == "core" && decl.name == "Jsx" {
-      return "unknown".to_owned();
+      // The shadow spelling of `Jsx` is the `ReactNode` union,
+      // spelled structurally over the global `JSX` namespace the
+      // shadow program's JSX types declare (a bare `ReactNode`
+      // name would not resolve outside the `react` module). The
+      // element arm also requires the `type`/`props` fields a
+      // real `JSX.Element` (a React element) declares, so a plain
+      // object cannot satisfy it through a weak/empty element
+      // interface. `unknown` would accept any extern value at a
+      // `Jsx` boundary; with no JSX types installed the namespace
+      // error is filtered during mapping and the boundary stays
+      // silent, as before.
+      return "string | number | boolean | null | undefined | (JSX.Element & { readonly type: unknown; readonly props: {} })"
+        .to_owned();
     }
     if decl.module == "core" && decl.name == "JsArray" {
       // ADR-0024: the live JS array's shadow shape is `Array<T>`

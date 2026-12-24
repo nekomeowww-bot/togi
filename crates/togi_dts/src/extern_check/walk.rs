@@ -117,7 +117,12 @@ impl ModuleChecker<'_> {
         }
         self.walk_expr(index, at, false, found, depth + 1);
       },
-      Expr::Await(inner) | Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) =>
+      // The expected type is already boundary-checked at the
+      // `await` node itself; recursing with it would re-check the
+      // inner promise against the awaited type as a second,
+      // differently-spanned boundary.
+      Expr::Await(inner) => self.walk_expr_ret(index, inner, covered, found, depth + 1, ret, None),
+      Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) =>
         self.walk_expr_ret(index, inner, covered, found, depth + 1, ret, expected),
       Expr::Spread(inner) => self.walk_expr(index, inner, covered, found, depth + 1),
       Expr::Binary { left, right, .. } => {

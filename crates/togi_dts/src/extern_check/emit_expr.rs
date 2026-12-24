@@ -17,7 +17,7 @@ use togi_types::Type;
 
 use super::{
   Builder,
-  await_::call_arg_value,
+  await_::{call_arg_value, name_extern_init},
   packages::is_concrete,
   paths::{escape_template, is_ident, key_text, quote_string},
 };
@@ -185,7 +185,8 @@ impl Builder<'_> {
         self.text.push(')');
         true
       },
-      Expr::Try(inner) | Expr::Propagate(inner) | Expr::Unsafe(inner) => self.emit_expr(*inner),
+      Expr::Try(inner) | Expr::Unsafe(inner) => self.emit_expr(*inner),
+      Expr::Propagate(inner) => self.emit_propagate(id, *inner),
       Expr::Spread(inner) => {
         self.text.push_str("...");
         self.emit_expr(*inner)
@@ -503,6 +504,62 @@ impl Builder<'_> {
     false
   }
 
+  /// The shadow spelling of `inner?`: on a `Result` shadow union
+  /// the ok-value (guarded by the `ok` discriminant so tsrs
+  /// narrows), on an `Option` shadow union the payload (guarded
+  /// by the null test); the error/empty arm spells the typed
+  /// placeholder for the propagation result type `id`. Any other
+  /// receiver keeps the transparent spelling.
+  pub(super) fn emit_propagate(&mut self, id: ExprId, inner: ExprId) -> bool {
+    let inner_ty = self.ctx.expr_type(inner);
+    let is_result = inner_ty
+      .as_ref()
+      .is_some_and(|ty| ty.result_args().is_some());
+    let is_option = inner_ty
+      .as_ref()
+      .is_some_and(|ty| ty.option_inner().is_some());
+    if !is_result && !is_option {
+      return self.emit_expr(inner);
+    }
+    let cp = self.checkpoint();
+    self.text.push_str("((");
+    if !self.emit_expr(inner) {
+      self.rollback(cp);
+      return false;
+    }
+    if is_result {
+      self.text.push_str(").ok ? (");
+      if !self.emit_expr(inner) {
+        self.rollback(cp);
+        return false;
+      }
+      self.text.push_str(").value : ");
+    } else {
+      self.text.push_str(") == null ? ");
+      self.placeholder(id);
+      self.text.push_str(" : (");
+      if !self.emit_expr(inner) {
+        self.rollback(cp);
+        return false;
+      }
+      self.text.push(')');
+    }
+    if is_result {
+      self.placeholder(id);
+    }
+    self.text.push(')');
+    true
+  }
+
+  /// Whether `object` is a nullable extern value: its togi type
+  /// is `Extern` (possibly under one `.await`), or it is a plain
+  /// name bound to an extern initializer whose use-site type
+  /// inference may have rewritten.
+  fn is_nullable_extern_receiver(&self, object: ExprId, use_id: ExprId) -> bool {
+    self.checker.externish(self.ctx_index, object)
+      || name_extern_init(self.checker, self.ctx_index, object, use_id)
+  }
+
   /// G3g: the shadow spelling of an `Option` intrinsic combinator
   /// on a G3f-refined plain-name receiver: the decode conditional
   /// runtime codegen emits (`recv == null ? … : …` over the
@@ -611,7 +668,27 @@ impl Builder<'_> {
     reason = "one arm per call shape, mirroring the dispatch it feeds"
   )]
   pub(super) fn emit_call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> bool {
-    if let Some(ResolvedExpr::Constructor(target)) = self.ctx.resolved.get(&id) {
+    // A constructor resolution is recorded on the callee (the
+    // name/path/member), and on the call for other shapes: accept
+    // either, or a constructor nested in an extern argument
+    // (`Promise.resolve(Ok(1))`) degrades to an `any` placeholder
+    // and its payload is never checked. Struct constructors are
+    // the exception on the callee side: a struct literal whose
+    // resolution sits on the callee used to fall through to the
+    // ordinary call spelling, and spelling it as a concrete object
+    // literal here makes tsc report TS2839 against the nominal
+    // shadow type of a same-typed variable it is compared with
+    // (`b == Box { value: [1, 2] }`). Struct resolutions recorded
+    // on the call itself keep the full object-literal spelling.
+    let ctor = self.ctx.resolved.get(&id).or_else(|| {
+      self.ctx.resolved.get(&callee).filter(|resolved| {
+        !matches!(
+          resolved,
+          ResolvedExpr::Constructor(target) if target.kind == ConstructorKind::Struct
+        )
+      })
+    });
+    if let Some(ResolvedExpr::Constructor(target)) = ctor {
       let target = target.clone();
       return self.emit_constructor_call(&target, args);
     }
@@ -662,6 +739,51 @@ impl Builder<'_> {
         None => self.text.push_str("(undefined as any)"),
       }
       self.text.push(')');
+      return true;
+    }
+    // #3: `unwrapOr` on a nullable extern receiver (`string |
+    // null`, `HTMLElement | undefined`, …) spells `??`, not a
+    // literal `.unwrapOr(…)` call the shadow type does not have.
+    // A togi `Option` receiver is not externish and keeps its
+    // intrinsic handling below.
+    if args.len() == 1
+      && !self.ctx.resolved.contains_key(&callee)
+      && let Some(Expr::Member { object, name }) = self.ctx.body.exprs.get(callee.index()).cloned()
+      && name == "unwrapOr"
+      && self.is_nullable_extern_receiver(object, id)
+    {
+      let cp = self.checkpoint();
+      self.text.push_str("((");
+      if !self.emit_expr(object) {
+        self.rollback(cp);
+        return false;
+      }
+      self.text.push_str(") ?? (");
+      self.emit_arg(call_arg_value(&args[0]));
+      self.text.push_str("))");
+      return true;
+    }
+    // #6: `useRef(None)` spells `null`: the `undefined` spelling
+    // infers React's `MutableRefObject<undefined>` overload,
+    // whose `current` cannot flow into a `Ref<HTMLInputElement>`
+    // prop; `null` takes the nullable-initial overload instead.
+    if args.len() == 1
+      && !self.ctx.resolved.contains_key(&callee)
+      && matches!(
+        self.ctx.body.exprs.get(callee.index()),
+        Some(Expr::Name(name)) if name == "useRef"
+      )
+      && matches!(
+        self.ctx.resolved.get(&call_arg_value(&args[0])),
+        Some(ResolvedExpr::Constructor(target)) if target.kind == ConstructorKind::None
+      )
+    {
+      let cp = self.checkpoint();
+      if !self.emit_expr(callee) {
+        self.rollback(cp);
+        return false;
+      }
+      self.text.push_str("(null)");
       return true;
     }
     // G3(c): an `isSome()`/`isNone()` predicate call on a nullable
