@@ -1,5 +1,8 @@
 # Keep the token-stream GritQL engine; revisit `grit-pattern-matcher` adoption only on dialect pressure
 
+> Superseded by ADR-0040: the token-stream engine is deleted in
+> favour of ast-grep YAML rules over the rowan CST.
+
 ADR-0034 planned to implement `grit-util`'s tree traits for the `biome_rowan`
 tree, adapting Biome's `biome_grit_patterns` binding, because Biome's
 integration fixes its target languages in an enum. The shipped engine in

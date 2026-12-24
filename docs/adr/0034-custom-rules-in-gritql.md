@@ -1,5 +1,10 @@
 # Project lint rules and codemods are written in GritQL
 
+> Superseded by ADR-0040: the rule language is ast-grep YAML over the
+> rowan CST, not GritQL. This ADR's remaining commitments (rules
+> listed in `package.json`, error-default findings, reasoned
+> suppression) stand.
+>
 > Amended by ADR-0039: the engine shipped is a token-stream GritQL subset
 > (`sumu_migrate::grit`), not a `grit-pattern-matcher` adaptation.
 
