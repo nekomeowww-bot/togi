@@ -114,10 +114,7 @@ impl<'a> Emitter<'a> {
       // existing binding is copied into the record/struct, so
       // `Holder { xs: s_arr }` never aliases `s_arr`.
       let clone_kind = self.collection_clone_kind(body, *value_id);
-      let value = match clone_kind {
-        Some(kind) => self.clone_collection(field_span, kind, lowered),
-        None => lowered,
-      };
+      let value = self.maybe_clone_collection(body, field_span, *value_id, lowered);
       let shorthand = clone_kind.is_none()
         && matches!(body.exprs.get(value_id.index()), Some(Expr::Name(name)) if *name == *key && self.lookup(name) == *key && self.ctor_of_expr(*value_id).is_none() && self.guard_path_expr(field_span, name).is_none());
       let key = if is_valid_ident(key) {

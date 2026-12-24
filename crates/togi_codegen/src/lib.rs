@@ -277,6 +277,7 @@ fn emit_js_inner(db: &dyn Db, package: Package, file: SourceFile, test_mode: boo
     test_mode,
     eq_shapes: BTreeMap::new(),
     plain_object_nominals: BTreeSet::new(),
+    copy_shapes: BTreeMap::new(),
     written_ref_kinds: BTreeMap::new(),
     pattern_use_ctx: None,
     none_prefix,

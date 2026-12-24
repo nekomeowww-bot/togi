@@ -183,7 +183,14 @@ impl<'a> Emitter<'a> {
               Some(&inner_ty),
               inner,
             );
-            self.bind_param_value_copied(&params[0], decode(self), span, &mut else_sink, kind);
+            self.bind_param_value_copied(
+              &params[0],
+              decode(self),
+              span,
+              &mut else_sink,
+              kind,
+              Some(&inner_ty),
+            );
           }
           if out_ty.may_be_empty() {
             let value_temp = self.fresh_temp();
@@ -246,7 +253,14 @@ impl<'a> Emitter<'a> {
               Some(&inner_ty),
               inner,
             );
-            self.bind_param_value_copied(&params[0], decode(self), span, &mut else_sink, kind);
+            self.bind_param_value_copied(
+              &params[0],
+              decode(self),
+              span,
+              &mut else_sink,
+              kind,
+              Some(&inner_ty),
+            );
           }
           self.emit_value_to(
             inner,

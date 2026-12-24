@@ -439,9 +439,10 @@ impl<'a> Emitter<'a> {
     &self,
     span: Span,
     js: &str,
+    ty: Option<&togi_types::Type>,
     kind: crate::stmt::CollectionClone,
   ) -> Statement<'a> {
-    let cloned = self.clone_collection(span, kind, self.ident_expr(span, js));
+    let cloned = self.clone_value_typed(span, ty, kind, self.ident_expr(span, js));
     let not_null = Expression::new_binary_expression(
       span,
       self.ident_expr(span, js),
@@ -573,7 +574,7 @@ impl<'a> Emitter<'a> {
             continue;
           }
           let js = self.lookup(&name);
-          statements.push(self.entry_copy_statement(span, &js, kind));
+          statements.push(self.entry_copy_statement(span, &js, leaf_ty, kind));
         }
         continue;
       }
@@ -585,7 +586,7 @@ impl<'a> Emitter<'a> {
         continue;
       }
       let js = self.lookup(&param.name);
-      statements.push(self.entry_copy_statement(span, &js, kind));
+      statements.push(self.entry_copy_statement(span, &js, resolved_ty, kind));
     }
     statements
   }

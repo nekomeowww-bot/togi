@@ -245,7 +245,7 @@ function collectTasks(rawTasks) {
     }
     return {
       ok: true,
-      value: [...tasks]
+      value: tasks.map((_togi_dc) => ({ ..._togi_dc }))
     };
   } else {
     return {

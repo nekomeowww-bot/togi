@@ -685,6 +685,40 @@ fn uninformed_pattern_leaves_copy_in_for_and_while_let() {
 }
 
 #[test]
+fn deep_copy_struct_array_field_mut_param() {
+  // P0 #1(a): `Bag { items }` copied on `mut`-by-value entry must
+  // deep-copy `items`, so `b.items[0] = 777` leaves the caller at 1.
+  let stdout = compile_and_run(
+    "deep-bag-items",
+    "struct Bag { items: Array<Int> }\nfn smash(mut b: Bag) -> Int {\n  b.items[0] = 777\n  b.items[0]\n}\nlet bag = Bag { items: [1, 2] }\nconsole.log(smash(bag))\nconsole.log(bag.items[0])\n",
+  );
+  assert_eq!(stdout, "777\n1\n");
+}
+
+#[test]
+fn deep_copy_nested_struct_mut_param() {
+  // P0 #1(b): nested struct field copies deeply, so
+  // `o.inner.val = 999` leaves the caller's `val` at 1.
+  let stdout = compile_and_run(
+    "deep-nested-struct",
+    "struct Inner { val: Int }\nstruct Outer { inner: Inner }\nfn smash(mut o: Outer) -> Int {\n  o.inner.val = 999\n  o.inner.val\n}\nlet o = Outer { inner: Inner { val: 1 } }\nconsole.log(smash(o))\nconsole.log(o.inner.val)\n",
+  );
+  assert_eq!(stdout, "999\n1\n");
+}
+
+#[test]
+fn deep_copy_nested_array_mut_param() {
+  // P0 #1(c): `Array<Array<Int>>` copied on `mut`-by-value entry
+  // must deep-copy inner arrays, so `grid[0][0] = 888` leaves the
+  // caller's element at 1.
+  let stdout = compile_and_run(
+    "deep-nested-array",
+    "fn smash(mut grid: Array<Array<Int>>) -> Int {\n  grid[0][0] = 888\n  grid[0][0]\n}\nlet grid = [[1, 2], [3, 4]]\nconsole.log(smash(grid))\nconsole.log(grid[0][0])\n",
+  );
+  assert_eq!(stdout, "888\n1\n");
+}
+
+#[test]
 fn mutating_method_on_non_name_receiver_is_rejected() {
   // R2-4: `a[0].push(2)` mutates through a computed receiver, not
   // a `let mut` binding.

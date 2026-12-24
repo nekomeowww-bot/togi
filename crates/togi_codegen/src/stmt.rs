@@ -2,6 +2,7 @@ use oxc_allocator::ArenaVec;
 use oxc_ast::ast::{
   Argument,
   ArrayExpressionElement,
+  ArrowFunctionBody,
   AssignmentOperator,
   AssignmentTarget,
   BindingPattern,
@@ -48,6 +49,16 @@ pub enum CollectionClone {
   /// A plain-object record (`{...r}`): an anonymous record type or a
   /// struct (never a one-field newtype, whose value is its payload).
   Record,
+}
+
+/// One struct declaration's field shape for type-directed deep
+/// value-semantics copies: `(runtime key, type)` pairs in declaration
+/// order, with an empty key for a one-field newtype's payload. Generic
+/// parameters are substituted with a use's type arguments when read.
+#[derive(Debug, Clone)]
+pub struct CopyShape {
+  pub generic_params: Vec<String>,
+  pub fields: Vec<(String, togi_types::Type)>,
 }
 
 /// The outcome of resolving a written type reference: its copy shape
@@ -830,6 +841,7 @@ impl<'a> Emitter<'a> {
     use std::collections::{BTreeMap, BTreeSet};
 
     self.plain_object_nominals = BTreeSet::new();
+    self.copy_shapes = BTreeMap::new();
     self.written_ref_kinds = BTreeMap::new();
     let mut queue: Vec<togi_types::DeclKey> = Vec::new();
     for ty in self.expr_types.values() {
@@ -899,16 +911,38 @@ impl<'a> Emitter<'a> {
         continue;
       };
       let tree = togi_hir::module_item_tree(db, file);
-      let is_plain_struct = tree.items.iter().any(|item| match item {
-        togi_hir::Item::Struct(item) if item.name == decl.name =>
-          !(item.fields.len() == 1 && item.fields[0].name.is_none()),
-        _ => false,
+      let struct_item = tree.items.iter().find_map(|item| match item {
+        togi_hir::Item::Struct(item) if item.name == decl.name => Some(item.clone()),
+        _ => None,
       });
+      let Some(item) = struct_item else {
+        continue;
+      };
+      let is_plain_struct = !(item.fields.len() == 1 && item.fields[0].name.is_none());
       if is_plain_struct {
         self
           .plain_object_nominals
-          .insert((decl.module.clone(), decl.name));
+          .insert((decl.module.clone(), decl.name.clone()));
       }
+      // Deep value-semantics copies (issue #1) read nested field
+      // types from the declaration, transitively: queue every
+      // nominal the fields mention so nested shapes load too.
+      let fields = togi_types::struct_fields(db, self.package, file, item.id);
+      let mut nested: Vec<togi_types::DeclKey> = Vec::new();
+      for field in &fields.fields {
+        crate::derive::collect_nominals(&field.ty, &mut nested, 0);
+      }
+      queue.extend(nested);
+      self
+        .copy_shapes
+        .insert((decl.module.clone(), decl.name), CopyShape {
+          generic_params: item.generic_params,
+          fields: fields
+            .fields
+            .iter()
+            .map(|field| (field.name.clone().unwrap_or_default(), field.ty.clone()))
+            .collect(),
+        });
     }
   }
 
@@ -961,6 +995,369 @@ impl<'a> Emitter<'a> {
     }
   }
 
+  /// A collision-free temporary name for deep-clone arrow
+  /// parameters (`_togi_dc`, `_togi_dc$`, …): reusing one name at
+  /// every nesting level is sound because each nested arrow's
+  /// parameter shadows the outer one exactly where its own base
+  /// value is in scope.
+  fn deep_clone_temp_name(&self) -> String {
+    let mut attempt = 0_u32;
+    loop {
+      let candidate = format!("_togi_dc{}", "$".repeat(attempt as usize));
+      if !self.all_user_names.contains(&candidate) {
+        return candidate;
+      }
+      attempt += 1;
+    }
+  }
+
+  fn deep_arrow(&self, span: Span, param: &str, body: Expression<'a>) -> Expression<'a> {
+    let formal = self.formal_params(&[param.to_owned()], &[], span);
+    Expression::new_arrow_function_expression(
+      span,
+      false,
+      None,
+      formal,
+      None,
+      ArrowFunctionBody::from(body),
+      &self.builder,
+    )
+  }
+
+  fn index_expr(&self, span: Span, base: Expression<'a>, index: usize) -> Expression<'a> {
+    Expression::new_computed_member_expression(
+      span,
+      base,
+      self.lower_number(span, &index.to_string()),
+      false,
+      &self.builder,
+    )
+  }
+
+  /// Whether a value of type `ty` carries mutable nested containers
+  /// a value-semantics copy must not share with its source: a native
+  /// collection, a record, a tuple (a JavaScript array at runtime),
+  /// or a nominal whose shape is a plain struct / collection-wrapping
+  /// newtype. `JsArray`/`JsMap` extern references, `Option`/`Result`
+  /// payloads (their extraction sites copy instead), enums and
+  /// primitives are never nested-copyable.
+  fn is_copyable_type(&self, ty: &togi_types::Type, depth: usize) -> bool {
+    use togi_types::TypeData;
+
+    if depth > 32 {
+      return false;
+    }
+    match ty.data() {
+      TypeData::Array(_)
+      | TypeData::Map(..)
+      | TypeData::Set(_)
+      | TypeData::Record { .. }
+      | TypeData::Tuple(_) => true,
+      TypeData::Nominal { decl, args, .. } => {
+        if decl.module == "core" {
+          return matches!(decl.name.as_str(), "Array" | "Map" | "Set");
+        }
+        if self
+          .plain_object_nominals
+          .contains(&(decl.module.clone(), decl.name.clone()))
+        {
+          return true;
+        }
+        match self
+          .copy_shapes
+          .get(&(decl.module.clone(), decl.name.clone()))
+        {
+          Some(shape) if shape.fields.len() == 1 && shape.fields[0].0.is_empty() => {
+            let payload = crate::derive::substitute_type_params(
+              &shape.fields[0].1,
+              &shape.generic_params,
+              args,
+              0,
+            );
+            self.is_copyable_type(&payload, depth + 1)
+          },
+          Some(_) => true,
+          None => false,
+        }
+      },
+      _ => false,
+    }
+  }
+
+  /// Whether `ty` has a copyable container nested below its top
+  /// level, i.e. a shallow copy would still share a mutable nested
+  /// value with the source.
+  fn has_nested_copyable(&self, ty: &togi_types::Type, depth: usize) -> bool {
+    use togi_types::TypeData;
+
+    if depth > 32 {
+      return false;
+    }
+    match ty.data() {
+      TypeData::Array(elem) | TypeData::Set(elem) => self.is_copyable_type(elem, depth + 1),
+      TypeData::Map(_, value) => self.is_copyable_type(value, depth + 1),
+      TypeData::Record { fields, .. } => fields
+        .iter()
+        .any(|(_, field_ty)| self.is_copyable_type(field_ty, depth + 1)),
+      TypeData::Tuple(elems) => elems
+        .iter()
+        .any(|elem| self.is_copyable_type(elem, depth + 1)),
+      TypeData::Nominal { decl, args, .. } => {
+        if decl.module == "core" {
+          return match decl.name.as_str() {
+            "Array" | "Set" => args
+              .first()
+              .is_some_and(|arg| self.is_copyable_type(arg, depth + 1)),
+            "Map" => args
+              .get(1)
+              .is_some_and(|arg| self.is_copyable_type(arg, depth + 1)),
+            _ => false,
+          };
+        }
+        self
+          .copy_shapes
+          .get(&(decl.module.clone(), decl.name.clone()))
+          .is_some_and(|shape| {
+            shape.fields.iter().any(|(_, field_ty)| {
+              let field_ty =
+                crate::derive::substitute_type_params(field_ty, &shape.generic_params, args, 0);
+              self.is_copyable_type(&field_ty, depth + 1)
+            })
+          })
+      },
+      _ => false,
+    }
+  }
+
+  /// The deep-copy expression for a value of type `ty` reachable
+  /// through `base` (a factory rebuilding the pure access path to
+  /// the value): nested arrays map, sets/maps rebuild with deepened
+  /// values, records/structs spread with deepened fields, tuples
+  /// rebuild elementwise, and a newtype forwards to its payload.
+  /// Anything not deep-copyable passes through `base()` untouched.
+  #[allow(clippy::too_many_lines, reason = "one arm per nested container shape")]
+  fn deep_clone_expr(
+    &self,
+    span: Span,
+    ty: &togi_types::Type,
+    base: &dyn Fn() -> Expression<'a>,
+    depth: usize,
+  ) -> Expression<'a> {
+    use togi_types::TypeData;
+
+    if depth > 32 {
+      return self
+        .clone_kind_of_type(ty)
+        .map_or_else(base, |kind| self.clone_collection(span, kind, base()));
+    }
+    match ty.data() {
+      TypeData::Array(elem) =>
+        if self.is_copyable_type(elem, depth + 1) {
+          let param = self.deep_clone_temp_name();
+          let body = self.deep_clone_expr(span, elem, &|| self.ident_expr(span, &param), depth + 1);
+          let arrow = self.deep_arrow(span, &param, body);
+          self.call_expr(span, self.member_expr(span, base(), "map"), vec![arrow])
+        } else {
+          self.clone_collection(span, CollectionClone::Array, base())
+        },
+      TypeData::Set(elem) =>
+        if self.is_copyable_type(elem, depth + 1) {
+          let param = self.deep_clone_temp_name();
+          let body = self.deep_clone_expr(span, elem, &|| self.ident_expr(span, &param), depth + 1);
+          let arrow = self.deep_arrow(span, &param, body);
+          let mapped = self.call_expr(
+            span,
+            self.member_expr(
+              span,
+              self.clone_collection(span, CollectionClone::Array, base()),
+              "map",
+            ),
+            vec![arrow],
+          );
+          self.clone_collection(span, CollectionClone::Set, mapped)
+        } else {
+          self.clone_collection(span, CollectionClone::Set, base())
+        },
+      TypeData::Map(_, value) =>
+        if self.is_copyable_type(value, depth + 1) {
+          let param = self.deep_clone_temp_name();
+          let deep_value = self.deep_clone_expr(
+            span,
+            value,
+            &|| self.index_expr(span, self.ident_expr(span, &param), 1),
+            depth + 1,
+          );
+          let mut elements = ArenaVec::new_in(&self.builder);
+          elements.push(
+            self
+              .index_expr(span, self.ident_expr(span, &param), 0)
+              .into(),
+          );
+          elements.push(deep_value.into());
+          let pair = Expression::new_array_expression(span, elements, &self.builder);
+          let arrow = self.deep_arrow(span, &param, pair);
+          let mapped = self.call_expr(
+            span,
+            self.member_expr(
+              span,
+              self.clone_collection(span, CollectionClone::Array, base()),
+              "map",
+            ),
+            vec![arrow],
+          );
+          self.clone_collection(span, CollectionClone::Map, mapped)
+        } else {
+          self.clone_collection(span, CollectionClone::Map, base())
+        },
+      TypeData::Record { fields, .. } => {
+        let fields: Vec<(String, togi_types::Type)> = fields.clone();
+        self.deep_record_object(span, &fields, base, depth)
+      },
+      TypeData::Tuple(elems) => {
+        if elems
+          .iter()
+          .any(|elem| self.is_copyable_type(elem, depth + 1))
+        {
+          let mut elements = ArenaVec::new_in(&self.builder);
+          for (index, elem) in elems.iter().enumerate() {
+            let value = self.deep_clone_expr(
+              span,
+              elem,
+              &|| self.index_expr(span, base(), index),
+              depth + 1,
+            );
+            elements.push(value.into());
+          }
+          Expression::new_array_expression(span, elements, &self.builder)
+        } else {
+          self.clone_collection(span, CollectionClone::Array, base())
+        }
+      },
+      TypeData::Nominal { decl, args, .. } => {
+        if decl.module == "core" {
+          return match decl.name.as_str() {
+            "Array" if let Some(elem) = args.first() => self.deep_clone_expr(
+              span,
+              &togi_types::Type::array(elem.clone()),
+              base,
+              depth + 1,
+            ),
+            "Set" if let Some(elem) = args.first() =>
+              self.deep_clone_expr(span, &togi_types::Type::set(elem.clone()), base, depth + 1),
+            "Map" if args.len() > 1 => self.deep_clone_expr(
+              span,
+              &togi_types::Type::map(args[0].clone(), args[1].clone()),
+              base,
+              depth + 1,
+            ),
+            _ => base(),
+          };
+        }
+        match self
+          .copy_shapes
+          .get(&(decl.module.clone(), decl.name.clone()))
+          .cloned()
+        {
+          Some(shape) if shape.fields.len() == 1 && shape.fields[0].0.is_empty() => {
+            let payload = crate::derive::substitute_type_params(
+              &shape.fields[0].1,
+              &shape.generic_params,
+              args,
+              0,
+            );
+            if self.is_copyable_type(&payload, depth + 1) {
+              self.deep_clone_expr(span, &payload, base, depth + 1)
+            } else {
+              base()
+            }
+          },
+          Some(shape) => {
+            let fields: Vec<(String, togi_types::Type)> = shape
+              .fields
+              .iter()
+              .filter(|(name, _)| !name.is_empty())
+              .map(|(name, field_ty)| {
+                (
+                  name.clone(),
+                  crate::derive::substitute_type_params(field_ty, &shape.generic_params, args, 0),
+                )
+              })
+              .collect();
+            self.deep_record_object(span, &fields, base, depth)
+          },
+          None => base(),
+        }
+      },
+      _ => base(),
+    }
+  }
+
+  /// `{...base, field: deep(base.field), …}` for the copyable fields
+  /// of a record/struct value reachable through `base`; a plain
+  /// spread when no field needs deepening.
+  fn deep_record_object(
+    &self,
+    span: Span,
+    fields: &[(String, togi_types::Type)],
+    base: &dyn Fn() -> Expression<'a>,
+    depth: usize,
+  ) -> Expression<'a> {
+    let deepened: Vec<&(String, togi_types::Type)> = fields
+      .iter()
+      .filter(|(_, field_ty)| self.is_copyable_type(field_ty, depth + 1))
+      .collect();
+    if deepened.is_empty() {
+      return self.clone_collection(span, CollectionClone::Record, base());
+    }
+    let mut properties = ArenaVec::new_in(&self.builder);
+    properties.push(ObjectPropertyKind::SpreadProperty(SpreadElement::boxed(
+      span,
+      base(),
+      &self.builder,
+    )));
+    for (name, field_ty) in deepened {
+      let value = self.deep_clone_expr(
+        span,
+        field_ty,
+        &|| self.field_expr(span, base(), name),
+        depth + 1,
+      );
+      properties.push(self.field_property(span, name, value));
+    }
+    Expression::new_object_expression(span, properties, &self.builder)
+  }
+
+  /// The type-directed deep copy for a value already decided to copy
+  /// at the shallow level (`kind`): nested mutable containers are
+  /// rebuilt so the copy shares none with its source. `ty` is the
+  /// value's type when known; an absent or unrecognized type falls
+  /// back to the shallow [`Self::clone_collection`]. A non-identifier
+  /// `value` is evaluated exactly once, as the argument of an
+  /// immediately-invoked arrow the deep expression reads fields,
+  /// indices and elements from.
+  pub fn clone_value_typed(
+    &self,
+    span: Span,
+    ty: Option<&togi_types::Type>,
+    kind: CollectionClone,
+    value: Expression<'a>,
+  ) -> Expression<'a> {
+    let Some(ty) = ty.filter(|ty| self.is_copyable_type(ty, 0)) else {
+      return self.clone_collection(span, kind, value);
+    };
+    if !self.has_nested_copyable(ty, 0) {
+      return self.clone_collection(span, kind, value);
+    }
+    if let Expression::Identifier(reference) = &value {
+      let name = reference.name.as_str().to_owned();
+      return self.deep_clone_expr(span, ty, &|| self.ident_expr(span, &name), 0);
+    }
+    let param = self.deep_clone_temp_name();
+    let body = self.deep_clone_expr(span, ty, &|| self.ident_expr(span, &param), 0);
+    let arrow = self.deep_arrow(span, &param, body);
+    self.call_expr(span, arrow, vec![value])
+  }
+
   /// Applies [`Self::collection_clone_kind`] to an already-lowered
   /// value: clones when `id` reads an existing collection value,
   /// passes through otherwise.
@@ -972,7 +1369,10 @@ impl<'a> Emitter<'a> {
     value: Expression<'a>,
   ) -> Expression<'a> {
     match self.collection_clone_kind(body, id) {
-      Some(kind) => self.clone_collection(span, kind, value),
+      Some(kind) => {
+        let ty = self.expr_types.get(&id.0);
+        self.clone_value_typed(span, ty, kind, value)
+      },
       None => value,
     }
   }
@@ -1017,8 +1417,9 @@ impl<'a> Emitter<'a> {
           } else if let Some(clone_kind) = self.collection_clone_kind(body, init) {
             // The temp already carries the binding's name: copy the
             // (possibly aliasing) result in place.
+            let ty = self.expr_types.get(&init.0);
             let cloned =
-              self.clone_collection(init_span, clone_kind, self.ident_expr(init_span, &name));
+              self.clone_value_typed(init_span, ty, clone_kind, self.ident_expr(init_span, &name));
             sink.push(self.assign_to(init_span, &name, cloned));
           }
         } else {

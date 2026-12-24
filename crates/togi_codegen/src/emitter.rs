@@ -274,6 +274,11 @@ pub struct Emitter<'a> {
   /// the nominal types in the current body: binding or assigning one
   /// shallow-copies it like a record (ADR-0006).
   pub plain_object_nominals: BTreeSet<(String, String)>,
+  /// Struct declarations' field shapes for type-directed deep
+  /// value-semantics copies (issue #1), keyed by `(module, name)`:
+  /// a plain struct's named fields, or a one-field newtype's single
+  /// unnamed payload field (empty key, mirroring [`EqShape::Struct`]).
+  pub copy_shapes: BTreeMap<(String, String), crate::stmt::CopyShape>,
   /// Written type references of this module (dot-joined name paths,
   /// e.g. `Point`, `shapes.Point`, `P`) resolved through imports,
   /// aliases and qualified paths to their declaration's copy shape,

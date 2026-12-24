@@ -204,9 +204,9 @@ impl<'a> Emitter<'a> {
           // collection only when `mut` — applied per alternative, so
           // mutating an or-pattern binding never clobbers the
           // subject's nested value.
-          let leaf_ty = self.pattern_types.get(&leaf.0);
-          let mut clone_kind = leaf_ty.and_then(|ty| self.clone_kind_of_type(ty));
-          let uninformed = leaf_ty.is_none_or(|ty| {
+          let leaf_ty = self.pattern_types.get(&leaf.0).cloned();
+          let mut clone_kind = leaf_ty.as_ref().and_then(|ty| self.clone_kind_of_type(ty));
+          let uninformed = leaf_ty.as_ref().is_none_or(|ty| {
             matches!(
               ty.data(),
               togi_types::TypeData::Var(_)
@@ -227,7 +227,12 @@ impl<'a> Emitter<'a> {
                 &source,
                 Some(value),
               ));
-              let cloned = self.clone_collection(span, kind, self.ident_expr(span, &source));
+              let cloned = self.clone_value_typed(
+                span,
+                leaf_ty.as_ref(),
+                kind,
+                self.ident_expr(span, &source),
+              );
               let not_null = Expression::new_binary_expression(
                 span,
                 self.ident_expr(span, &source),
@@ -300,12 +305,12 @@ impl<'a> Emitter<'a> {
         // binding copies like an aliasing binding (`let p = props.p`
         // copies), so mutating it never clobbers the subject's nested
         // value; collections copy when `mut`, as for parameters.
-        let leaf_ty = self.pattern_types.get(&pattern.0);
-        let mut clone_kind = leaf_ty.and_then(|ty| self.clone_kind_of_type(ty));
+        let leaf_ty = self.pattern_types.get(&pattern.0).cloned();
+        let mut clone_kind = leaf_ty.as_ref().and_then(|ty| self.clone_kind_of_type(ty));
         // An uninformed leaf type (e.g. an `Extern` element of a
         // heterogeneous array subject) falls back to how the enclosing
         // body uses the binding, mirroring uninformed parameters.
-        let uninformed = leaf_ty.is_none_or(|ty| {
+        let uninformed = leaf_ty.as_ref().is_none_or(|ty| {
           matches!(
             ty.data(),
             togi_types::TypeData::Var(_)
@@ -325,7 +330,12 @@ impl<'a> Emitter<'a> {
               &source,
               Some(value),
             ));
-            let cloned = self.clone_collection(span, clone_kind, self.ident_expr(span, &source));
+            let cloned = self.clone_value_typed(
+              span,
+              leaf_ty.as_ref(),
+              clone_kind,
+              self.ident_expr(span, &source),
+            );
             let not_null = Expression::new_binary_expression(
               span,
               self.ident_expr(span, &source),

@@ -515,6 +515,7 @@ impl<'a> Emitter<'a> {
     span: Span,
     sink: &mut Vec<Statement<'a>>,
     kind: Option<crate::stmt::CollectionClone>,
+    ty: Option<&togi_types::Type>,
   ) {
     let Some(kind) = kind else {
       self.bind_param_value(param, value, span, sink);
@@ -522,7 +523,7 @@ impl<'a> Emitter<'a> {
     };
     let source = self.fresh_temp();
     sink.push(self.variable_statement(span, VariableDeclarationKind::Const, &source, Some(value)));
-    let cloned = self.clone_collection(span, kind, self.ident_expr(span, &source));
+    let cloned = self.clone_value_typed(span, ty, kind, self.ident_expr(span, &source));
     let not_null = Expression::new_binary_expression(
       span,
       self.ident_expr(span, &source),
@@ -846,8 +847,13 @@ impl<'a> Emitter<'a> {
         // A collection read out of the cell is shallow-copied, so
         // mutating the result never mutates the cell's contents.
         let clone_kind = self.ref_get_clone_kind(id, object);
+        let ty = self
+          .expr_types
+          .get(&object.0)
+          .and_then(togi_types::Type::ref_inner)
+          .or_else(|| self.expr_types.get(&id.0).cloned());
         Some(match clone_kind {
-          Some(kind) => self.clone_collection(span, kind, value),
+          Some(kind) => self.clone_value_typed(span, ty.as_ref(), kind, value),
           None => value,
         })
       },
@@ -903,8 +909,12 @@ impl<'a> Emitter<'a> {
         // Like `set`, the assigned result is cloned when the cell's
         // contents are a collection/record, so the cell never
         // aliases a value the closure returned (or read back).
+        let inner_ty = self
+          .expr_types
+          .get(&object.0)
+          .and_then(togi_types::Type::ref_inner);
         let new_value = match self.ref_inner_clone_kind(object) {
-          Some(kind) => self.clone_collection(span, kind, new_value),
+          Some(kind) => self.clone_value_typed(span, inner_ty.as_ref(), kind, new_value),
           None => new_value,
         };
         let assign = Expression::new_assignment_expression(
@@ -966,12 +976,32 @@ impl<'a> Emitter<'a> {
       Some(CallArg::Positional(id) | CallArg::Named { value: id, .. } | CallArg::Spread(id)) => *id,
       None => return None,
     };
+    let arg_ty = self.expr_types.get(&arg_id.0).cloned();
     let value = self.lower_expr(body, map, arg_id, sink);
+    let target_ty = match kind {
+      JsConversion::ArrayFrom => arg_ty
+        .as_ref()
+        .and_then(togi_types::Type::js_array_elem)
+        .map(togi_types::Type::array),
+      JsConversion::MapFrom => arg_ty
+        .as_ref()
+        .and_then(togi_types::Type::js_map_args)
+        .map(|(key, value)| togi_types::Type::map(key, value)),
+      JsConversion::ArrayFromJsUnchecked | JsConversion::MapFromJsUnchecked => None,
+    };
     Some(match kind {
-      JsConversion::ArrayFrom =>
-        self.clone_collection(span, crate::stmt::CollectionClone::Array, value),
-      JsConversion::MapFrom =>
-        self.clone_collection(span, crate::stmt::CollectionClone::Map, value),
+      JsConversion::ArrayFrom => self.clone_value_typed(
+        span,
+        target_ty.as_ref(),
+        crate::stmt::CollectionClone::Array,
+        value,
+      ),
+      JsConversion::MapFrom => self.clone_value_typed(
+        span,
+        target_ty.as_ref(),
+        crate::stmt::CollectionClone::Map,
+        value,
+      ),
       JsConversion::ArrayFromJsUnchecked | JsConversion::MapFromJsUnchecked => value,
     })
   }
@@ -1026,7 +1056,7 @@ impl<'a> Emitter<'a> {
       _ => return None,
     };
     let receiver = self.lower_expr(body, map, object, sink);
-    Some(self.clone_collection(span, kind, receiver))
+    Some(self.clone_value_typed(span, Some(&receiver_ty), kind, receiver))
   }
 
   /// Whether expression `id` is the built-in `Int::from` path with

@@ -129,6 +129,7 @@ impl<'a> Emitter<'a> {
               span,
               &mut else_sink,
               kind,
+              Some(&err_ty),
             );
           }
           self.emit_value_to(
@@ -179,6 +180,7 @@ impl<'a> Emitter<'a> {
               span,
               &mut then_sink,
               kind,
+              Some(&ok_ty),
             );
           }
           let value_temp = self.fresh_temp();
@@ -238,6 +240,7 @@ impl<'a> Emitter<'a> {
               span,
               &mut else_sink,
               kind,
+              Some(&err_ty),
             );
           }
           let value_temp = self.fresh_temp();
@@ -297,6 +300,7 @@ impl<'a> Emitter<'a> {
               span,
               &mut then_sink,
               kind,
+              Some(&ok_ty),
             );
           }
           self.emit_value_to(
@@ -347,6 +351,7 @@ impl<'a> Emitter<'a> {
               span,
               &mut else_sink,
               kind,
+              Some(&err_ty),
             );
           }
           self.emit_value_to(
