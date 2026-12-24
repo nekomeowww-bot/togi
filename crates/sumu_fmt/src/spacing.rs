@@ -157,7 +157,11 @@ pub fn needs_space(prev: &Tok, cur: &Tok) -> bool {
     return paren_or_bracket_space(prev, cur);
   }
   if cur.kind == K::L_ANGLE {
-    if prev.is_binary_op || ASSIGN_OP_KINDS.contains(&prev.kind) || prev.kind == K::COMMA {
+    if prev.is_binary_op
+      || ASSIGN_OP_KINDS.contains(&prev.kind)
+      || prev.kind == K::COMMA
+      || takes_expr_keyword(prev.kind)
+    {
       return true;
     }
     if cur.in_type || cur.in_jsx || prev.kind == K::COLON2 {

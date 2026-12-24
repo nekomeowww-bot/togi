@@ -36,6 +36,26 @@ impl Formatter<'_> {
     }
   }
 
+  /// Level a token after a leading line comment breaks to: a closer's
+  /// opener level (like a multiline closer), else a continuation level.
+  /// A comment-only empty pair (`[\n  // c\n]`) carries the comment as
+  /// the closer's leading trivia on pass 1 but as the opener's
+  /// trailing trivia on pass 2, where `decide_break` already breaks to
+  /// the opener level — matching it here keeps formatting idempotent.
+  fn closer_level(&self, index: usize) -> usize {
+    self
+      .close_to_pair
+      .get(&index)
+      .and_then(|&pair_index| {
+        self
+          .stack
+          .iter()
+          .find(|&&(stack_pair, _)| stack_pair == pair_index)
+          .map(|&(_, level)| level)
+      })
+      .unwrap_or_else(|| self.continuation_level())
+  }
+
   pub fn emit_token(&mut self, index: usize) {
     let tok = self.toks[index].clone();
     let prev_is_jsx_text =
@@ -61,7 +81,7 @@ impl Formatter<'_> {
     let after_opener = index > 0 && self.open_to_pair.contains_key(&(index - 1));
     let blank_before = tok.leading_newlines >= 2 && index > 0 && !after_opener;
 
-    let cont_level = self.continuation_level();
+    let cont_level = self.closer_level(index);
     if let Some(&pair_index) = self.close_to_pair.get(&index)
       && self.pairs[pair_index].insert_trailing_comma
       && !self.force_break

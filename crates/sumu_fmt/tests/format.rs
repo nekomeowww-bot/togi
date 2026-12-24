@@ -637,6 +637,31 @@ fn keyword_expression_keywords_keep_space_before_unary_operands() {
 }
 
 #[test]
+fn return_keeps_space_before_jsx() {
+  // #12a: `return <div>` was glued to `return<div>`.
+  for source in [
+    "fn view() {\n  return <div>x</div>\n}\n",
+    "fn view() = <div>x</div>\n",
+    "fn view() {\n  let el = <span>y</span>\n  return el\n}\n",
+  ] {
+    assert_eq!(fmt_tgx(source), source);
+    assert_eq!(fmt_tgx(&fmt_tgx(source)), source);
+  }
+}
+
+#[test]
+fn comment_only_empty_array_is_idempotent() {
+  // #12b: pass 1 indented `]` one level too deep; pass 2 moved it back.
+  let out = assert_idempotent("let xs = [\n  // keep\n]\n", FileKind::Tg);
+  assert_eq!(out, "let xs = [ // keep\n]\n");
+  let out = assert_idempotent(
+    "fn f() {\n  let xs = [\n    // keep\n  ]\n  xs\n}\n",
+    FileKind::Tg,
+  );
+  assert_eq!(out, "fn f() {\n  let xs = [ // keep\n  ]\n  xs\n}\n");
+}
+
+#[test]
 fn unary_and_binary_spacing_unaffected_elsewhere() {
   for source in [
     "let x = -1\n",
