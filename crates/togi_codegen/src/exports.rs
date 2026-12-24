@@ -81,6 +81,13 @@ impl<'a> Emitter<'a> {
         {
           continue;
         }
+        if item
+          .source
+          .as_deref()
+          .is_some_and(|source| self.bare_export_is_erased_type(db, source, &specifier.name))
+        {
+          continue;
+        }
         self.module_export_name(spec_span, &specifier.name)
       };
       specifiers.push(ExportSpecifier::new(

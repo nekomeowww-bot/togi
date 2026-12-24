@@ -454,7 +454,7 @@ fn install_types_dep(app: &Path) {
   write(
     &dep,
     "src/lib.tg",
-    "export struct User { name: String, age: Int }\nexport enum Role { Member(String), Guest }\n",
+    "export struct User { name: String, age: Int }\nexport enum Role { Member(String), Guest }\nexport fn greet() -> String = 'hi'\n",
   );
   let (status, stdout, stderr) = run_togi(&dep, "build", ".");
   assert_eq!(status, 0, "dep build must pass: {stdout}\n{stderr}");
@@ -471,7 +471,11 @@ fn install_types_dep(app: &Path) {
     "{\n  \"name\": \"dep-types\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
   );
   write(app, "node_modules/dep-types/dist/index.d.ts", &dts);
-  write(app, "node_modules/dep-types/dist/index.js", "export {};\n");
+  write(
+    app,
+    "node_modules/dep-types/dist/index.js",
+    "export function greet() { return 'hi'; }\n",
+  );
 }
 
 #[test]
@@ -481,13 +485,48 @@ fn cross_pkg_struct_and_enum_constructors() {
 
   write(
     &app,
-    "main.tg",
-    "import { User, Role } from 'dep-types'\n\nexport fn make() -> User = User { name: 'compiler', age: 3 }\n\nexport fn role() -> Role = Role::Member('compiler')\n",
+    "src/main.tg",
+    "import { User, Role, greet } from 'dep-types'\n\nexport fn make() -> User = User { name: 'compiler', age: 3 }\n\nexport fn role() -> Role = Role::Member('compiler')\n\nconsole.log(greet())\n",
   );
-  let (status, _stdout, stderr) = run_togi(&app, "check", "main.tg");
+  let (status, _stdout, stderr) = run_togi(&app, "check", "src/main.tg");
   assert_eq!(
     status, 0,
     "imported struct/enum constructors must check: {stderr}"
+  );
+
+  // Building must not import the erased struct/enum names (the dep's
+  // `.js` exports only `greet`): constructors lower to object
+  // literals, so `User`/`Role` specifiers would fail at link time.
+  write(
+    &app,
+    "src/reexport.tg",
+    "export { User, greet } from 'dep-types'\n",
+  );
+  let (status, stdout, stderr) = run_togi(&app, "build", ".");
+  assert_eq!(status, 0, "app build must pass: {stdout}\n{stderr}");
+  let js = fs::read_to_string(app.join("dist/main.js")).unwrap_or_else(|_| {
+    panic!(
+      "app dist/main.js missing: {}",
+      app.join("dist/main.js").display()
+    )
+  });
+  assert!(
+    js.contains("greet"),
+    "dist/main.js must still use the greet value import:\n{js}"
+  );
+  assert!(
+    !js.contains("User") && !js.contains("Role"),
+    "dist/main.js must not import erased struct/enum names:\n{js}"
+  );
+  let reexport_js = fs::read_to_string(app.join("dist/reexport.js")).unwrap_or_else(|_| {
+    panic!(
+      "app dist/reexport.js missing: {}",
+      app.join("dist/reexport.js").display()
+    )
+  });
+  assert!(
+    reexport_js.contains("greet") && !reexport_js.contains("User"),
+    "dist/reexport.js must re-export greet but not erased User:\n{reexport_js}"
   );
   cleanup(&app);
   cleanup(&app.parent().unwrap().join("cross-pkg-dep-types-src"));

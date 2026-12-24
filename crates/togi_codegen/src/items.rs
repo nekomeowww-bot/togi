@@ -1382,6 +1382,17 @@ impl<'a> Emitter<'a> {
     })
   }
 
+  /// Whether `imported` from the bare specifier `source` names a struct
+  /// or enum in the package's `@togi` interface: its constructors lower
+  /// to object literals and it has no JavaScript export, so import and
+  /// re-export specifiers naming it are erased like type-only names
+  /// from a relative `.tg` module (whose `ModuleExports` already
+  /// excludes them). A plain JavaScript package carries no `@togi`
+  /// tags, so its names are never erased here.
+  pub fn bare_export_is_erased_type(&self, db: &dyn Db, source: &str, imported: &str) -> bool {
+    togi_types::bare_pkg_type_decl(db, self.package, source, imported).is_some()
+  }
+
   /// `import … from '…'`: relative `.tg` specifiers rewritten to `.js`,
   /// everything else passed through (ADR-0031). A binding of a `.tg`
   /// module is kept only when it names a JavaScript value there and is
@@ -1402,6 +1413,8 @@ impl<'a> Emitter<'a> {
     for (binding, range) in item.bindings.iter().zip(&item_map.imports) {
       let binding_span = span_of(*range);
       let keep = match (&target_exports, binding.kind) {
+        (None, togi_hir::ImportBindingKind::Named) =>
+          !self.bare_export_is_erased_type(db, source, &binding.imported),
         (None, _) => true,
         (Some(_), togi_hir::ImportBindingKind::Namespace) =>
           self.used_names.contains(&binding.local),
@@ -1482,6 +1495,11 @@ impl<'a> Emitter<'a> {
               let Some(source) = &item.source else {
                 return true;
               };
+              if binding.kind == togi_hir::ImportBindingKind::Named
+                && self.bare_export_is_erased_type(db, source, &binding.imported)
+              {
+                return false;
+              }
               return self
                 .target_exports(db, source)
                 .is_none_or(|exports| match binding.kind {
