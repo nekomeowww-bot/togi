@@ -1,4 +1,5 @@
 use std::{
+  collections::{BTreeMap, BTreeSet},
   fmt::Write as _,
   fs,
   io::{Read as _, Write as _},
@@ -496,6 +497,152 @@ pub fn render_runner(
   )
 }
 
+/// The modules the generated runner must import: modules holding a
+/// (filter-matching) `#[test]` or a testable contract, plus every
+/// module transitively imported or re-exported by one of those.
+/// Any other module is left unimported, so its top-level effects
+/// never run during `sumu test`; a kept module's own static imports
+/// still execute whatever they pull in. Indices are positions in
+/// `files`/`file_ids`, which the runner's module list (and the
+/// contract metadata's module indices) also use, so skipped modules
+/// become `null` placeholders rather than being dropped.
+fn executable_module_indices(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  files: &[DiskFile],
+  file_ids: &[togi_db::SourceFile],
+  filter: Option<&str>,
+) -> BTreeSet<usize> {
+  let by_rel: BTreeMap<String, usize> = files
+    .iter()
+    .enumerate()
+    .map(|(index, file)| (normalize_module_rel(&file.rel), index))
+    .collect();
+  let mut kept = BTreeSet::new();
+  let mut edges: Vec<Vec<usize>> = Vec::new();
+  for (index, file_id) in file_ids.iter().enumerate() {
+    let tree = togi_hir::module_item_tree(db, *file_id);
+    let mut targets = Vec::new();
+    for item in &tree.items {
+      match item {
+        togi_hir::Item::Function(item) => {
+          let matches = filter.is_none_or(|pattern| item.name.contains(pattern));
+          if matches && (item.is_test || has_testable_contract(db, package, *file_id, &tree, item))
+          {
+            kept.insert(index);
+          }
+        },
+        togi_hir::Item::Import(item) =>
+          if let Some(specifier) = &item.source {
+            targets.push(specifier.clone());
+          },
+        togi_hir::Item::ExportNamed(item) =>
+          if let Some(specifier) = &item.source {
+            targets.push(specifier.clone());
+          },
+        togi_hir::Item::ExportAll(item) =>
+          if let Some(specifier) = &item.source {
+            targets.push(specifier.clone());
+          },
+        _ => {},
+      }
+    }
+    let from_rel = files.get(index).map_or("", |file| file.rel.as_str());
+    edges.push(
+      targets
+        .iter()
+        .filter_map(|specifier| resolve_module_index(&by_rel, from_rel, specifier))
+        .collect(),
+    );
+  }
+  let mut stack: Vec<usize> = kept.iter().copied().collect();
+  while let Some(index) = stack.pop() {
+    if let Some(targets) = edges.get(index) {
+      for &target in targets {
+        if kept.insert(target) {
+          stack.push(target);
+        }
+      }
+    }
+  }
+  kept
+}
+
+/// Whether `item` is a function `collect_contract_tests` derives
+/// cases for: a plain exported, non-test function with a
+/// `requires`/`ensures` clause and an empty (pure) effect row. This
+/// mirrors that collector's admission test at the runner seam; a
+/// candidate whose parameter types generate no cases is still kept
+/// (its skip entry is reported by the runner), never dropped.
+fn has_testable_contract(
+  db: &togi_db::Database,
+  package: togi_db::Package,
+  file_id: togi_db::SourceFile,
+  tree: &togi_hir::ModuleItemTree,
+  item: &togi_hir::FnItem,
+) -> bool {
+  if item.is_test
+    || item.is_method()
+    || !item.generic_params.is_empty()
+    || !item.is_exported_value(tree)
+  {
+    return false;
+  }
+  let body = togi_hir::function_body_with_source_map(db, file_id, item.id).body;
+  !(body.requires.is_empty() && body.ensures.is_empty())
+    && togi_types::fn_effect_row(db, package, file_id, item.id).is_empty()
+}
+
+fn normalize_module_rel(rel: &str) -> String {
+  rel
+    .replace('\\', "/")
+    .split('/')
+    .filter(|segment| !matches!(*segment, "" | "."))
+    .collect::<Vec<_>>()
+    .join("/")
+}
+
+/// The index of the package file a relative `specifier` written in
+/// `from_rel` names, trying the written path and the usual source
+/// extensions / index files.
+fn resolve_module_index(
+  by_rel: &BTreeMap<String, usize>,
+  from_rel: &str,
+  specifier: &str,
+) -> Option<usize> {
+  if !specifier.starts_with("./") && !specifier.starts_with("../") {
+    return None;
+  }
+  let from = normalize_module_rel(from_rel);
+  let mut parts: Vec<&str> = from
+    .rsplit_once('/')
+    .map_or_else(Vec::new, |(dir, _)| dir.split('/').collect());
+  for segment in specifier.split('/') {
+    match segment {
+      "" | "." => {},
+      ".." => {
+        parts.pop()?;
+      },
+      other => parts.push(other),
+    }
+  }
+  let joined = parts.join("/");
+  let mut candidates = vec![
+    joined.clone(),
+    format!("{joined}.tg"),
+    format!("{joined}.tgx"),
+    format!("{joined}/index.tg"),
+    format!("{joined}/index.tgx"),
+  ];
+  if let Some(stem) = joined.strip_suffix(".js") {
+    candidates.push(format!("{stem}.tg"));
+    candidates.push(format!("{stem}.tgx"));
+  }
+  candidates
+    .iter()
+    .find_map(|candidate| by_rel.get(candidate).copied())
+}
+
 /// As [`render_runner`], additionally reporting each skipped
 /// doctest spelling (S13) from inside the runner, exactly like
 /// the existing contract/property skips: a `skip <name>: <reason>`
@@ -516,17 +663,21 @@ fn render_runner_with_doctest_skips(
   snapshot_sites: &[SnapshotSite],
   skipped_doctests: &[SkippedDoctest],
 ) -> String {
+  let executable = executable_module_indices(db, package, files, file_ids, filter);
   let mut imports = String::new();
-  for disk in files {
-    let js_rel = Path::new(&disk.rel).with_extension("js");
-    let _ = writeln!(
-      imports,
-      "  {},",
+  for (index, disk) in files.iter().enumerate() {
+    // Skipped modules keep their slot as `null` so contract module
+    // indices stay aligned, but are never imported.
+    let entry = if executable.contains(&index) {
+      let js_rel = Path::new(&disk.rel).with_extension("js");
       json_string(&format!(
         "./{}",
         js_rel.to_string_lossy().replace('\\', "/")
       ))
-    );
+    } else {
+      "null".to_owned()
+    };
+    let _ = writeln!(imports, "  {entry},");
   }
   let filter_js = filter.map_or_else(|| "null".to_owned(), json_string);
   let case_count = if options.fuzz {
@@ -655,6 +806,7 @@ fn render_runner_with_doctest_skips(
      const modulePaths = [\n{imports}];\n\
      const modules = [];\n\
      for (const modulePath of modulePaths) {{\n\
+       if (modulePath === null) {{ modules.push(null); continue; }}\n\
        sumuCurrentTest = 'loading module ' + modulePath;\n\
        modules.push(await import(modulePath));\n\
      }}\n\
@@ -662,6 +814,7 @@ fn render_runner_with_doctest_skips(
      let passed = 0;\n\
      let failed = 0;\n\
      for (const mod of modules) {{\n\
+       if (mod === null) {{ continue; }}\n\
        for (const [name, fn] of Object.entries(mod)) {{\n\
          if (!name.startsWith('$test_') || typeof fn !== 'function') {{\n\
            continue;\n\
@@ -2697,6 +2850,66 @@ mod tests {
         &[],
       )
       .is_none()
+    );
+  }
+
+  #[test]
+  fn runner_skips_modules_without_tests_or_contracts() {
+    // A module with neither `#[test]`s nor a testable contract must
+    // not be imported by the runner (its top-level side effects must
+    // not run), unless a module that has tests imports it.
+    let texts = [
+      (
+        "main.tg",
+        "import * as h from './helper.tg'\n\n#[test]\nfn works() {\n  inspect(h.value(), '1')\n}\n",
+      ),
+      ("helper.tg", "export fn value() -> Int = 1\n"),
+      ("stray.tg", "export fn unused() -> Int = 2\n"),
+      (
+        "contract.tg",
+        "#[requires(n >= 0)]\nexport fn clamped(n: Int) -> Int = n\n",
+      ),
+    ];
+    let db = togi_db::Database::default();
+    let files: Vec<DiskFile> = texts
+      .iter()
+      .map(|(rel, text)| DiskFile {
+        rel: (*rel).to_owned(),
+        text: (*text).to_owned(),
+        kind: togi_syntax::FileKind::Tg,
+      })
+      .collect();
+    let file_ids: Vec<togi_db::SourceFile> = texts
+      .iter()
+      .map(|(rel, text)| {
+        togi_db::SourceFile::new(
+          &db,
+          (*rel).to_owned(),
+          (*text).to_owned(),
+          togi_syntax::FileKind::Tg,
+        )
+      })
+      .collect();
+    let package = togi_db::Package::new(&db, ".".to_owned(), file_ids.clone());
+    let runner = super::render_runner_with_doctest_skips(
+      &db,
+      package,
+      &files,
+      &file_ids,
+      None,
+      super::TestOptions::default(),
+      &[],
+      &[],
+    );
+    for kept in ["./main.js", "./helper.js", "./contract.js"] {
+      assert!(
+        runner.contains(&format!("\"{kept}\"")),
+        "runner must import {kept}:\n{runner}"
+      );
+    }
+    assert!(
+      !runner.contains("\"./stray.js\""),
+      "runner must not import a module with no tests or contracts:\n{runner}"
     );
   }
 
