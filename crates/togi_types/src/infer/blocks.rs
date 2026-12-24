@@ -278,10 +278,22 @@ impl Checker<'_> {
     for statement in statements {
       self.process_statement(statement);
     }
+    // #16: a block one of whose statements diverges (`return`/
+    // `break`/`continue`, or a `panic`-shaped expression statement)
+    // never completes normally, so its type is `Never` — not `()` —
+    // even when it has no tail (or an unreachable one). `Never`
+    // unifies with a sibling branch's type in `if`/`match` instead
+    // of mismatching as `expected (), found Int`.
+    let diverges = statements
+      .iter()
+      .any(|statement| self.stmt_diverges(statement, 0));
     let issue_count_before_tail = self.issues.len();
-    let result = tail.map_or_else(Type::unit, |tail_id| self.infer(tail_id, expected));
+    let mut result = tail.map_or_else(Type::unit, |tail_id| self.infer(tail_id, expected));
     if let (Some(tail_id), Some(expected_ty)) = (tail, expected) {
       self.annotate_unit_tail_hint(issue_count_before_tail, tail_id, expected_ty, &result);
+    }
+    if diverges {
+      result = Type::never();
     }
     self.pop_tracked_scope();
     (result, expected.is_some())

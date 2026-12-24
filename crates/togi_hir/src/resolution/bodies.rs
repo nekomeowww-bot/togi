@@ -14,6 +14,7 @@ use super::{
   ExprId,
   Item,
   ItemId,
+  JS_GLOBAL_TYPES,
   ModuleItemTree,
   Package,
   PatternId,
@@ -109,6 +110,7 @@ pub fn resolve_body(db: &dyn Db, package: Package, file: SourceFile, item: ItemI
 
   let mut type_scope = declared_type_names(tree);
   type_scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+  type_scope.extend(JS_GLOBAL_TYPES.iter().map(|name| (*name).to_owned()));
   type_scope.insert("Async".to_owned());
   type_scope.insert("Js".to_owned());
   // The `std` prelude effects (ADR-0016/0030) are always in scope.

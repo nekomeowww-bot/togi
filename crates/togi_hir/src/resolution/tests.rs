@@ -5,6 +5,7 @@ use togi_syntax::FileKind;
 
 use super::{
   BUILTIN_TYPES,
+  JS_GLOBAL_TYPES,
   JS_GLOBALS,
   type_checks::{did_you_mean, edit_distance},
 };
@@ -12,7 +13,7 @@ use crate::{Expr, ExprId, Item, ResolvedExpr, lowering::function_body_with_sourc
 
 #[test]
 fn global_and_builtin_lists_are_sorted_without_duplicates() {
-  for list in [JS_GLOBALS, BUILTIN_TYPES] {
+  for list in [JS_GLOBALS, BUILTIN_TYPES, JS_GLOBAL_TYPES] {
     assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
   }
   assert!(JS_GLOBALS.contains(&"console"));
@@ -20,6 +21,94 @@ fn global_and_builtin_lists_are_sorted_without_duplicates() {
   assert!(BUILTIN_TYPES.contains(&"Number"));
   assert!(!JS_GLOBALS.contains(&"Int"));
   assert!(!JS_GLOBALS.contains(&"Bool"));
+  // #13: the missing built-in value globals.
+  for name in [
+    "CustomEvent",
+    "ReadableStream",
+    "WritableStream",
+    "TransformStream",
+    "customElements",
+  ] {
+    assert!(JS_GLOBALS.contains(&name), "{name} missing from JS_GLOBALS");
+  }
+  // #7: every JS-global type name is a JS global, and the names with a
+  // spec meaning (`BUILTIN_TYPES`) or no type at all (namespaces and
+  // plain values) stay out.
+  for name in JS_GLOBAL_TYPES {
+    assert!(JS_GLOBALS.contains(name), "{name} is not a JS global");
+    assert!(
+      !BUILTIN_TYPES.contains(name),
+      "{name} already has a built-in type meaning"
+    );
+    assert!(
+      name.chars().next().is_some_and(char::is_uppercase),
+      "{name}"
+    );
+  }
+  for name in [
+    "Atomics",
+    "JSON",
+    "Math",
+    "Reflect",
+    "customElements",
+    "fetch",
+  ] {
+    assert!(!JS_GLOBAL_TYPES.contains(&name), "{name} must stay untyped");
+  }
+}
+
+fn unresolved_type_diagnostics(source: &str) -> Vec<String> {
+  module_diagnostics(source)
+    .into_iter()
+    .filter(|diagnostic| diagnostic.starts_with("togi/unresolved-type"))
+    .collect()
+}
+
+#[test]
+fn js_global_classes_resolve_as_types() {
+  // #7: in signatures, declarations and body annotations alike.
+  for source in [
+    "fn f(r: Request, u: URL, d: Date, e: Error) -> Int = 0\n",
+    "fn f(h: HTMLElement, c: AbortController, re: RegExp, hd: Headers) -> Int = 0\n",
+    "fn f(r: Response, s: ReadableStream, w: WritableStream, t: TransformStream) -> Int = 0\n",
+    "struct Box { req: Request }\n",
+    "type H = Headers\n",
+    "fn f() -> Int {\n  let g = (r: Request) => 0\n  0\n}\n",
+    "fn f() -> Int {\n  let x: URL = new URL('https://example.invalid')\n  0\n}\n",
+  ] {
+    let diagnostics = unresolved_type_diagnostics(source);
+    assert!(diagnostics.is_empty(), "{source:?}: {diagnostics:?}");
+  }
+  // Lowercase values and namespace objects are not types.
+  for source in [
+    "fn f(c: console) -> Int = 0\n",
+    "fn f(m: Math) -> Int = 0\n",
+    "fn f(j: JSON) -> Int = 0\n",
+  ] {
+    let diagnostics = unresolved_type_diagnostics(source);
+    assert!(
+      !diagnostics.is_empty(),
+      "{source:?}: expected unresolved-type"
+    );
+  }
+  // A user declaration of the same name wins and is no duplicate.
+  let diagnostics =
+    module_diagnostics("struct Request { url: String }\nfn f(r: Request) -> String = r.url\n");
+  assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn missing_js_globals_resolve_as_values() {
+  // #13: bare value uses of the newly listed globals resolve.
+  let diagnostics = module_diagnostics(
+    "fn f() -> Int {\n  let a = CustomEvent\n  let b = ReadableStream\n  let c = WritableStream\n  let d = TransformStream\n  let e = customElements\n  0\n}\n",
+  );
+  assert!(
+    !diagnostics
+      .iter()
+      .any(|d| d.contains("togi/unresolved-name")),
+    "{diagnostics:?}"
+  );
 }
 
 /// The classifications of every bare `fetch` name in `source`, plus

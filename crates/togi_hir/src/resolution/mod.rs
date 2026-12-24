@@ -2,7 +2,9 @@
 //! module items visible in any order, and separate value and type
 //! namespaces. Unresolved value names fall back to a fixed, sorted list of
 //! JavaScript globals ([`JS_GLOBALS`]); unresolved type names fall back to
-//! the built-in type names ([`BUILTIN_TYPES`]). Anything else is a
+//! the built-in type names ([`BUILTIN_TYPES`]) and the JavaScript-global
+//! class names ([`JS_GLOBAL_TYPES`], extern types a user declaration
+//! shadows). Anything else is a
 //! diagnostic with a "did you mean" suggestion when a close name is in
 //! scope. Resolution operates on HIR plus its source maps and never panics
 //! on broken trees: every arena access is checked.
@@ -161,6 +163,77 @@ pub const BUILTIN_TYPES: &[&str] = &[
   "Promise", "Ref", "Result", "Set", "String", "Unknown",
 ];
 
+/// The JavaScript-global class names that also live in the type
+/// namespace (#7), sorted.
+///
+/// Every [`JS_GLOBALS`] entry that is a class (a constructor with
+/// instances usable as a type) and is not already a [`BUILTIN_TYPES`]
+/// name. Namespace objects (`Atomics`, `JSON`, `Math`, `Reflect`),
+/// plain values (`Infinity`, `NaN`) and lowercase globals
+/// (`customElements`, `fetch`, …) are values only and stay out. A user
+/// declaration of the same name shadows the extern type.
+pub const JS_GLOBAL_TYPES: &[&str] = &[
+  "AbortController",
+  "AbortSignal",
+  "AggregateError",
+  "ArrayBuffer",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Blob",
+  "Boolean",
+  "Buffer",
+  "CustomEvent",
+  "DataView",
+  "Date",
+  "Element",
+  "Error",
+  "EvalError",
+  "Event",
+  "EventTarget",
+  "File",
+  "Float32Array",
+  "Float64Array",
+  "FormData",
+  "HTMLElement",
+  "Headers",
+  "Int16Array",
+  "Int32Array",
+  "Int8Array",
+  "IntersectionObserver",
+  "MutationObserver",
+  "Node",
+  "Object",
+  "Proxy",
+  "RangeError",
+  "ReadableStream",
+  "ReferenceError",
+  "RegExp",
+  "Request",
+  "ResizeObserver",
+  "Response",
+  "SharedArrayBuffer",
+  "Symbol",
+  "SyntaxError",
+  "TextDecoder",
+  "TextEncoder",
+  "TransformStream",
+  "TypeError",
+  "URIError",
+  "URL",
+  "URLSearchParams",
+  "WeakMap",
+  "WeakRef",
+  "WeakSet",
+  "WritableStream",
+  "XMLHttpRequest",
+];
+
+/// Whether `name` is a JavaScript-global class usable as a type (#7).
+#[must_use]
+pub fn is_js_global_type(name: &str) -> bool {
+  JS_GLOBAL_TYPES.binary_search(&name).is_ok()
+}
+
 /// The JavaScript globals a bare value name may fall back to (ADR-0019).
 ///
 /// ECMAScript built-ins plus the common Web/Node globals, sorted (byte
@@ -178,6 +251,7 @@ pub const JS_GLOBALS: &[&str] = &[
   "Blob",
   "Boolean",
   "Buffer",
+  "CustomEvent",
   "DataView",
   "Date",
   "Element",
@@ -207,6 +281,7 @@ pub const JS_GLOBALS: &[&str] = &[
   "Promise",
   "Proxy",
   "RangeError",
+  "ReadableStream",
   "ReferenceError",
   "Reflect",
   "RegExp",
@@ -220,6 +295,7 @@ pub const JS_GLOBALS: &[&str] = &[
   "SyntaxError",
   "TextDecoder",
   "TextEncoder",
+  "TransformStream",
   "TypeError",
   "URIError",
   "URL",
@@ -227,6 +303,7 @@ pub const JS_GLOBALS: &[&str] = &[
   "WeakMap",
   "WeakRef",
   "WeakSet",
+  "WritableStream",
   "XMLHttpRequest",
   "__dirname",
   "__filename",
@@ -238,6 +315,7 @@ pub const JS_GLOBALS: &[&str] = &[
   "clearTimeout",
   "console",
   "crypto",
+  "customElements",
   "decodeURI",
   "decodeURIComponent",
   "document",

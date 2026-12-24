@@ -5,6 +5,7 @@ use super::{
   Db,
   Diagnostic,
   Item,
+  JS_GLOBAL_TYPES,
   LinkTarget,
   MISSING_EXPORT_CODE,
   ModuleItemTree,
@@ -206,6 +207,7 @@ pub fn resolve_module(db: &dyn Db, package: Package, file: SourceFile) -> Module
   for item in &tree.items {
     let mut scope = declared_types.clone();
     scope.extend(BUILTIN_TYPES.iter().map(|name| (*name).to_owned()));
+    scope.extend(JS_GLOBAL_TYPES.iter().map(|name| (*name).to_owned()));
     scope.insert("Async".to_owned());
     scope.insert("Js".to_owned());
     // The `std` prelude effects (ADR-0016/0030) are always in scope.

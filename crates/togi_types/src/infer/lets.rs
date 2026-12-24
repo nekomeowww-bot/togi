@@ -134,7 +134,7 @@ impl Checker<'_> {
     }
   }
 
-  fn stmt_diverges(&self, statement: &Statement, depth: usize) -> bool {
+  pub(super) fn stmt_diverges(&self, statement: &Statement, depth: usize) -> bool {
     match statement {
       Statement::Return(_) | Statement::Break | Statement::Continue => true,
       Statement::Expr(id) => self.expr_diverges(*id, depth),

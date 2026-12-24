@@ -102,7 +102,15 @@ pub use crate::{
     VariantPatternField,
     VariantPatternInfo,
   },
-  resolution::{BUILTIN_TYPES, JS_GLOBALS, STD_EFFECTS, resolve_body, resolve_module},
+  resolution::{
+    BUILTIN_TYPES,
+    JS_GLOBAL_TYPES,
+    JS_GLOBALS,
+    STD_EFFECTS,
+    is_js_global_type,
+    resolve_body,
+    resolve_module,
+  },
   resolved::{
     DerivedKind,
     DerivedTarget,
