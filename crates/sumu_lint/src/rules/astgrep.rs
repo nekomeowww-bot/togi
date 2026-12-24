@@ -12,20 +12,48 @@ use crate::{
   rules::architecture::{json_get, nearest_package_json},
 };
 
+/// Project ast-grep rules plus the problems found while loading them.
+///
+/// A non-empty `errors` means a listed rule file could not be
+/// honoured; the lint path surfaces each entry as an error
+/// diagnostic instead of silently dropping the rule.
+#[derive(Debug, Clone, Default)]
+pub struct AstGrepRuleSet {
+  /// The rules that parsed.
+  pub rules: Vec<AstGrepRuleConfig>,
+  /// One message per loading problem (unreadable or unparseable
+  /// rule file, malformed entry, …), naming the rule file.
+  pub errors: Vec<String>,
+}
+
 /// Reads project ast-grep rules from the nearest `package.json` at or above
-/// `path` (a file path, or a directory), walking up parent directories.
-pub fn ast_grep_rules_for_path(path: &Path) -> Vec<AstGrepRuleConfig> {
-  nearest_package_json(path).map_or_else(Vec::new, |(dir, text)| {
-    ast_grep_rules_from_package_json(&text, &dir)
+/// `path` (a file path, or a directory), walking up parent directories,
+/// collecting loading problems instead of dropping them.
+pub fn ast_grep_rule_set_for_path(path: &Path) -> AstGrepRuleSet {
+  nearest_package_json(path).map_or_else(AstGrepRuleSet::default, |(dir, text)| {
+    ast_grep_rule_set_from_package_json(&text, &dir)
   })
 }
 
-pub fn ast_grep_rules_for_db_file(root: &str, file_path: &str) -> Vec<AstGrepRuleConfig> {
+/// Reads project ast-grep rules under `root` for the db-relative
+/// `file_path`, collecting loading problems.
+pub fn ast_grep_rule_set_for_db_file(root: &str, file_path: &str) -> AstGrepRuleSet {
   if root.is_empty() {
-    ast_grep_rules_for_path(Path::new(file_path))
+    ast_grep_rule_set_for_path(Path::new(file_path))
   } else {
-    ast_grep_rules_for_path(&Path::new(root).join(file_path))
+    ast_grep_rule_set_for_path(&Path::new(root).join(file_path))
   }
+}
+
+/// Reads project ast-grep rules from the nearest `package.json` at or above
+/// `path` (a file path, or a directory), walking up parent directories.
+///
+/// Loading problems are not reported through this legacy entry
+/// point; the lint path uses [`ast_grep_rule_set_for_db_file`] so
+/// they surface as diagnostics.
+#[must_use]
+pub fn ast_grep_rules_for_path(path: &Path) -> Vec<AstGrepRuleConfig> {
+  ast_grep_rule_set_for_path(path).rules
 }
 
 fn default_code(relative: &str) -> String {
@@ -36,40 +64,50 @@ fn default_code(relative: &str) -> String {
   format!("custom/{stem}")
 }
 
-/// Parses project ast-grep rules out of `package.json` text, loading each
-/// listed `.yaml` / `.yml` file relative to `dir` (the package.json directory).
+/// Parses project ast-grep rules out of `package.json` text.
+///
+/// Each listed `.yaml` / `.yml` file loads relative to `dir` (the
+/// package.json directory); a message is collected for every rule
+/// file that cannot be honoured.
 ///
 /// `togi.lint.rules` is a list of entries: a path string
 /// (`"./rules/no-panic.yaml"`, code `custom/no-panic`, error severity)
 /// or an object `{file, code?, severity?}` (`severity` is `"warning"`
-/// or `"error"`, defaulting to error). Unreadable or unparseable rule
-/// files are skipped.
+/// or `"error"`, defaulting to error). A package.json without a
+/// `togi.lint.rules` section carries no ast-grep configuration and
+/// yields no rules and no errors.
 #[must_use]
-pub fn ast_grep_rules_from_package_json(text: &str, dir: &Path) -> Vec<AstGrepRuleConfig> {
+pub fn ast_grep_rule_set_from_package_json(text: &str, dir: &Path) -> AstGrepRuleSet {
+  let mut set = AstGrepRuleSet::default();
+  let package_json = dir.join("package.json");
+  let source = package_json.display().to_string();
   let Some(parsed) = parse_json(text) else {
-    return Vec::new();
+    return set;
   };
   let Some(togi) = parsed
     .as_object()
     .and_then(|root| json_get(root, "togi"))
     .and_then(Json::as_object)
   else {
-    return Vec::new();
+    return set;
   };
   let Some(lint) = json_get(togi, "lint").and_then(Json::as_object) else {
-    return Vec::new();
+    return set;
   };
   let Some(items) = json_get(lint, "rules").and_then(Json::as_array) else {
-    return Vec::new();
+    return set;
   };
-  let mut rules = Vec::new();
-  for item in items {
+  for (index, item) in items.iter().enumerate() {
     let (relative, code, severity) = match item {
       Json::String(relative) => (relative.clone(), default_code(relative), Severity::Error),
       Json::Object(fields) => {
         let Some(Json::String(relative)) =
           json_get(fields, "file").or_else(|| json_get(fields, "path"))
         else {
+          set.errors.push(format!(
+            "invalid ast-grep rule entry `togi.lint.rules[{index}]` in {source}: \
+             object entries need a string `file`"
+          ));
           continue;
         };
         let code = match json_get(fields, "code") {
@@ -82,21 +120,47 @@ pub fn ast_grep_rules_from_package_json(text: &str, dir: &Path) -> Vec<AstGrepRu
         };
         (relative.clone(), code, severity)
       },
-      _ => continue,
+      _ => {
+        set.errors.push(format!(
+          "invalid ast-grep rule entry `togi.lint.rules[{index}]` in {source}: \
+           entries must be a path string or an object with `file`"
+        ));
+        continue;
+      },
     };
-    let Ok(rule_text) = std::fs::read_to_string(dir.join(&relative)) else {
-      continue;
+    let rule_text = match std::fs::read_to_string(dir.join(&relative)) {
+      Ok(rule_text) => rule_text,
+      Err(error) => {
+        set.errors.push(format!(
+          "cannot read ast-grep rule {relative} listed in {source}: {error}"
+        ));
+        continue;
+      },
     };
-    let Ok(rule) = sumu_migrate::parse_astgrep_rule(&rule_text) else {
-      continue;
-    };
-    rules.push(AstGrepRuleConfig {
-      code,
-      severity,
-      rule,
-    });
+    match sumu_migrate::parse_astgrep_rule(&rule_text) {
+      Ok(rule) => set.rules.push(AstGrepRuleConfig {
+        code,
+        severity,
+        rule,
+      }),
+      Err(error) => {
+        set.errors.push(format!(
+          "invalid ast-grep rule {relative} listed in {source}: {error}"
+        ));
+      },
+    }
   }
-  rules
+  set
+}
+
+/// Parses project ast-grep rules out of `package.json` text, loading each
+/// listed `.yaml` / `.yml` file relative to `dir` (the package.json directory).
+///
+/// Unreadable or unparseable rule files are skipped here; the lint
+/// path reports them through [`ast_grep_rule_set_from_package_json`].
+#[must_use]
+pub fn ast_grep_rules_from_package_json(text: &str, dir: &Path) -> Vec<AstGrepRuleConfig> {
+  ast_grep_rule_set_from_package_json(text, dir).rules
 }
 
 pub fn check_ast_grep_rules(
@@ -111,6 +175,31 @@ pub fn check_ast_grep_rules(
   let source = file.text(db);
   let kind = file.kind(db);
   for config in rules {
+    // A rule that does not compile for this file's kind (e.g. a JSX
+    // pattern on a `.tg` file) is an error on the file, not a silent
+    // "no matches": fail closed like a broken configuration.
+    if let Some(error) = config.rule.compile_error(kind) {
+      let ext = match kind {
+        togi_syntax::FileKind::Tg => ".tg",
+        togi_syntax::FileKind::Tgx => ".tgx",
+      };
+      state.diagnostics.push(
+        LintDiagnostic::new(
+          config.code.clone(),
+          Severity::Error,
+          format!(
+            "ast-grep rule `{}` does not compile for {ext} files: {error}",
+            config.rule.id()
+          ),
+          togi_syntax::TextRange::new(
+            togi_syntax::TextSize::from(0),
+            togi_syntax::TextSize::from(0),
+          ),
+        )
+        .with_hint("fix the pattern in the ast-grep rule file listed in package.json"),
+      );
+      continue;
+    }
     for found in config.rule.diagnose(source, kind) {
       state.push(LintDiagnostic::new(
         config.code.clone(),

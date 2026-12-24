@@ -742,6 +742,69 @@ fn ast_grep_rules_load_from_package_json() {
 }
 
 #[test]
+fn ast_grep_rule_set_reports_unparseable_rule_file() {
+  let dir = std::env::temp_dir().join(format!("sumu-lint-astgrep-bad-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(dir.join("rules")).expect("create rules dir");
+  std::fs::write(
+    dir.join("rules/bad.yaml"),
+    "id: bad\nmessage: \"bad\"\nrule:\n  pattern: \"if (((\"\n",
+  )
+  .expect("write rule");
+  let text = "{\"togi\":{\"lint\":{\"rules\":[\"./rules/bad.yaml\"]}}}";
+  let set = super::ast_grep_rule_set_from_package_json(text, &dir);
+  assert!(set.rules.is_empty(), "{set:?}");
+  assert_eq!(set.errors.len(), 1, "{set:?}");
+  assert!(set.errors[0].contains("rules/bad.yaml"), "{set:?}");
+  assert!(set.errors[0].contains("does not parse"), "{set:?}");
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ast_grep_rule_invalid_for_file_kind_is_an_error_not_silence() {
+  // A JSX pattern compiles for `.tgx` only: linting a `.tg` file
+  // must surface the compile error, not pretend "no matches".
+  let config = LintConfig {
+    architecture_rules: Vec::new(),
+    ast_grep_rules: vec![ast_grep_config(
+      "custom/no-old-box",
+      Severity::Warning,
+      "<OldBox>$X</OldBox>",
+      "old box",
+    )],
+  };
+  let diags = lint_with("fn f() = 1\n", "src/main.tg", config);
+  let found: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == "custom/no-old-box")
+    .collect();
+  assert_eq!(found.len(), 1, "{diags:?}");
+  assert_eq!(found[0].severity, Severity::Error);
+  assert!(found[0].message.contains("does not compile"), "{diags:?}");
+}
+
+#[test]
+fn ast_grep_jsx_rule_diagnoses_tgx_file() {
+  let config = LintConfig {
+    architecture_rules: Vec::new(),
+    ast_grep_rules: vec![ast_grep_config(
+      "custom/no-old-box",
+      Severity::Error,
+      "<OldBox>$X</OldBox>",
+      "old box",
+    )],
+  };
+  let source = "let el = <OldBox>hi</OldBox>\n";
+  let diags = lint_with(source, "src/main.tgx", config);
+  let found: Vec<_> = diags
+    .iter()
+    .filter(|d| d.code == "custom/no-old-box")
+    .collect();
+  assert_eq!(found.len(), 1, "{diags:?}");
+  assert_eq!(found[0].message, "old box");
+}
+
+#[test]
 fn unproven_contract_warns_on_false_ensures() {
   // `n - 1` violates `ensures(result >= 0)` at n = 0: proven-false
   // with a solver, runtime-guarded without one — either way the

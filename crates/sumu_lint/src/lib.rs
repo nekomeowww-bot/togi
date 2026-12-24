@@ -114,6 +114,10 @@ pub const DEAD_CODE_CODE: &str = "sumu/dead-code";
 /// The `sumu/barrel-reexport` rule code (ADR-0031): a pedantic
 /// barrel `export *` bypassed by direct imports of its target.
 pub const BARREL_REEXPORT_CODE: &str = "sumu/barrel-reexport";
+/// The `sumu/ast-grep-rule` code: a project ast-grep rule file
+/// listed in `package.json` could not be read or parsed. Reported
+/// as an error on every linted file rather than silently dropped.
+pub const AST_GREP_RULE_CODE: &str = "sumu/ast-grep-rule";
 
 /// Returns the crate name.
 #[must_use]
@@ -412,10 +416,11 @@ fn lint_file_with_receipt(
       rules::architecture::architecture_rule_glob_errors(&config.architecture_rules),
     )
   };
-  let ast_grep_rules = if config.ast_grep_rules.is_empty() {
-    ast_grep_rules_for_db_file(package.root(db), &file_path)
+  let (ast_grep_rules, ast_grep_rule_errors) = if config.ast_grep_rules.is_empty() {
+    let load = ast_grep_rule_set_for_db_file(package.root(db), &file_path);
+    (load.rules, load.errors)
   } else {
-    config.ast_grep_rules.clone()
+    (config.ast_grep_rules.clone(), Vec::new())
   };
   let mut state = State {
     allows: collect_allows(&root),
@@ -451,6 +456,22 @@ fn lint_file_with_receipt(
       .with_hint("fix the architecture configuration in package.json"),
     );
   }
+  // Same fail-closed treatment for project ast-grep rule files
+  // that could not be read or parsed.
+  for error in &ast_grep_rule_errors {
+    state.diagnostics.push(
+      LintDiagnostic::new(
+        AST_GREP_RULE_CODE,
+        Severity::Error,
+        error.clone(),
+        togi_syntax::TextRange::new(
+          togi_syntax::TextSize::from(0),
+          togi_syntax::TextSize::from(0),
+        ),
+      )
+      .with_hint("fix the ast-grep rule file listed in package.json"),
+    );
+  }
   check_architecture(db, package, file, &root, &file_path, &rules, &mut state);
   check_unproven_contracts(db, receipt, file, &root, &mut state);
   check_tsdoc(&root, imported_deprecated, &mut state);
@@ -478,7 +499,7 @@ use allow::{State, check_placeholder_reasons, collect_allows};
 use rules::{
   anti_slop::{check_anti_slop, check_unused_must_use},
   architecture::{architecture_config_for_db_file, check_architecture},
-  astgrep::{ast_grep_rules_for_db_file, check_ast_grep_rules},
+  astgrep::{ast_grep_rule_set_for_db_file, check_ast_grep_rules},
   contracts::{check_unproven_contracts, has_contract_attributes},
   naming::check_naming,
   pedantic_copy::check_pedantic_copies,
@@ -487,7 +508,13 @@ use rules::{
 };
 pub use rules::{
   architecture::{architecture_rules_for_path, architecture_rules_from_package_json},
-  astgrep::{ast_grep_rules_for_path, ast_grep_rules_from_package_json},
+  astgrep::{
+    AstGrepRuleSet,
+    ast_grep_rule_set_for_path,
+    ast_grep_rule_set_from_package_json,
+    ast_grep_rules_for_path,
+    ast_grep_rules_from_package_json,
+  },
 };
 
 /// Decodes a togi / JSON-ish string token (`'...'`, `"..."`, raw forms)

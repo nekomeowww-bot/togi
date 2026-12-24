@@ -333,3 +333,67 @@ fn lint_loads_project_ast_grep_rules_from_package_json() {
   assert!(stdout.contains("no panic: 'boom'"), "{stdout}");
   let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lint_bad_ast_grep_pattern_is_an_error_not_silence() {
+  let dir = temp_dir("astgrep-bad-pattern");
+  write(
+    &dir.join("package.json"),
+    "{\"togi\":{\"lint\":{\"rules\":[\"./rules/bad.yaml\"]}}}",
+  );
+  write(
+    &dir.join("rules/bad.yaml"),
+    "id: bad\nmessage: \"bad\"\nrule:\n  pattern: \"if (((\"\n",
+  );
+  let file = dir.join("main.tg");
+  write(&file, "fn f() = 1\n");
+  let output = sumu()
+    .args(["lint", "--json"])
+    .arg(&file)
+    .output()
+    .expect("run sumu lint");
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  assert!(
+    !output.status.success(),
+    "an unparseable ast-grep rule must fail lint: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"code\":\"sumu/ast-grep-rule\""),
+    "{stdout}"
+  );
+  assert!(stdout.contains("\"severity\":\"error\""), "{stdout}");
+  assert!(stdout.contains("bad.yaml"), "{stdout}");
+  assert!(stdout.contains("does not parse"), "{stdout}");
+  let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lint_jsx_only_rule_on_tg_file_is_an_error() {
+  let dir = temp_dir("astgrep-jsx-on-tg");
+  write(
+    &dir.join("package.json"),
+    "{\"togi\":{\"lint\":{\"rules\":[\"./rules/no-old-box.yaml\"]}}}",
+  );
+  write(
+    &dir.join("rules/no-old-box.yaml"),
+    "id: no-old-box\nmessage: \"old box\"\nrule:\n  pattern: <OldBox>$X</OldBox>\n",
+  );
+  let file = dir.join("main.tg");
+  write(&file, "fn f() = 1\n");
+  let output = sumu()
+    .args(["lint", "--json"])
+    .arg(&file)
+    .output()
+    .expect("run sumu lint");
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  assert!(
+    !output.status.success(),
+    "a JSX-only rule on a .tg file must fail lint: {stdout}"
+  );
+  assert!(
+    stdout.contains("\"code\":\"custom/no-old-box\""),
+    "{stdout}"
+  );
+  assert!(stdout.contains("does not compile"), "{stdout}");
+  let _ = fs::remove_dir_all(&dir);
+}

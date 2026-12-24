@@ -64,6 +64,48 @@ fn load_ast_grep_rule(
   }
 }
 
+/// A `sumu migrate` ast-grep rule must be usable as a rewrite: it
+/// needs a `fix:` template (a diagnose-only rule would silently
+/// leave every file unchanged; lint rules legitimately omit it),
+/// and it must compile for every target file's kind (a JSX pattern
+/// over `.tg` files must fail loudly, not silently match nothing).
+fn validate_migration_rule(
+  rule: Option<&sumu_migrate::AstGrepRule>,
+  name: &str,
+  paths: &[PathBuf],
+) -> Result<(), ExitCode> {
+  let Some(rule) = rule else {
+    return Ok(());
+  };
+  if !rule.has_fix() {
+    togi_cli::report::print_message(&format!(
+      "ast-grep rule {name} is missing a `fix:` template; `sumu migrate` requires a fix"
+    ));
+    return Err(ExitCode::from(2));
+  }
+  let mut kinds: Vec<sumu_migrate::MigrationFileKind> = Vec::new();
+  for file in paths {
+    if let Some(kind) = file_kind_for(file)
+      && !kinds.contains(&kind)
+    {
+      kinds.push(kind);
+    }
+  }
+  for kind in kinds {
+    if let Some(error) = rule.compile_error(kind) {
+      let ext = match kind {
+        sumu_migrate::MigrationFileKind::Tg => ".tg",
+        sumu_migrate::MigrationFileKind::Tgx => ".tgx",
+      };
+      togi_cli::report::print_message(&format!(
+        "ast-grep rule {name} does not compile for {ext} files: {error}"
+      ));
+      return Err(ExitCode::from(2));
+    }
+  }
+  Ok(())
+}
+
 pub fn migrate(args: MigrateArgs) -> ExitCode {
   let MigrateArgs {
     check,
@@ -116,6 +158,9 @@ pub fn migrate(args: MigrateArgs) -> ExitCode {
   if ast_grep_rule.is_none() && sumu_migrate::migration_by_name(canonical).is_none() {
     eprintln!("error: unknown migration '{name}' (run `sumu migrate --list`)");
     return ExitCode::from(2);
+  }
+  if let Err(code) = validate_migration_rule(ast_grep_rule.as_ref(), name, &paths) {
+    return code;
   }
   if canonical == "rename-ident" && (from.is_none() || to.is_none()) {
     eprintln!("error: rename-ident needs --from <old> --to <new>");

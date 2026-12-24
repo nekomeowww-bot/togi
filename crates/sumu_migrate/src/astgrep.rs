@@ -383,7 +383,32 @@ impl Language for TogiLang {
   }
 
   fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
-    builder.build(|src| Ok::<_, String>(TogiDoc::new(src.to_owned(), self.kind)))
+    builder.build(|src| {
+      // A pattern that does not parse in this kind is a rule error,
+      // not a pattern that silently matches nothing: togi's parser
+      // is error-recovering, so without this check bogus fragments
+      // compile into useless patterns. Habit diagnostics
+      // (`togi/habit-…`, JS-isms the grammar still trees) do not
+      // invalidate the fragment's tree and are ignored.
+      let parsed = togi_syntax::parse(src, self.kind);
+      if let Some(diagnostic) = parsed
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| !diagnostic.code().starts_with("togi/habit-"))
+      {
+        let shown = src.replace(EXPANDO, "$");
+        let ext = match self.kind {
+          FileKind::Tg => ".tg",
+          FileKind::Tgx => ".tgx",
+        };
+        return Err(format!(
+          "pattern `{shown}` does not parse as {ext}: {}: {}",
+          diagnostic.code(),
+          diagnostic.message()
+        ));
+      }
+      Ok(TogiDoc::new(src.to_owned(), self.kind))
+    })
   }
 
   fn expando_char(&self) -> char {
@@ -464,6 +489,18 @@ mod tests {
     let replaced = doc.replace(pattern, fix).expect("replace must succeed");
     assert!(replaced);
     assert_eq!(doc.root().get_doc().source(), "fn main() {\n  baz(42)\n}\n");
+  }
+
+  #[test]
+  fn invalid_pattern_fragment_errors_instead_of_matching_nothing() {
+    // `if (( (` is not togi in either kind: pattern compilation must
+    // fail (PatternError::Parse), not build a bogus pattern.
+    for kind in [FileKind::Tg, FileKind::Tgx] {
+      let lang = TogiLang::new(kind);
+      let err = Pattern::try_new("if (((", lang).expect_err("invalid pattern must error");
+      assert!(err.to_string().contains("does not parse"), "{err}");
+    }
+    assert!(Pattern::try_new("foo($X)", TogiLang::default()).is_ok());
   }
 
   #[test]
