@@ -264,7 +264,35 @@ impl Checker<'_> {
   ) -> Type {
     let is_variant = target.kind == ConstructorKind::Variant;
     let origin = self.constructor_origin(target, segments);
-    let Some(origin) = origin else {
+    let expected_args_for = |decl: &crate::ty::DeclKey, expected: Option<&Type>| match expected {
+      Some(ty) if ty.nominal_decl() == Some(decl) => match ty.data() {
+        TypeData::Nominal { args, .. } => args.clone(),
+        _ => Vec::new(),
+      },
+      _ => Vec::new(),
+    };
+    let (decl, fields, map) = if let Some(origin) = origin {
+      let decl = decl_key_of(self.db, origin);
+      let expected_args = expected_args_for(&decl, expected);
+      let variant_name = if is_variant {
+        Some(target.name.as_str())
+      } else {
+        None
+      };
+      let (fields, map) = self.constructor_fields(origin, variant_name, &expected_args);
+      (decl, fields, map)
+    } else if let Some((bare_decl, _fields, _map)) =
+      self.bare_pkg_ctor_fields(target, segments, &[])
+    {
+      // A bare package's `@togi` struct/enum tag: no source origin,
+      // but the tag carries the field types under the nominal key
+      // the annotation side lowers the same import to.
+      let expected_args = expected_args_for(&bare_decl, expected);
+      match self.bare_pkg_ctor_fields(target, segments, &expected_args) {
+        Some((decl, fields, map)) => (decl, fields, map),
+        None => (bare_decl, Vec::new(), BTreeMap::new()),
+      }
+    } else {
       for arg in args {
         let _ = self.infer(arg.expr, None);
       }
@@ -278,20 +306,6 @@ impl Checker<'_> {
         Vec::new(),
       );
     };
-    let decl = decl_key_of(self.db, origin);
-    let expected_args: Vec<Type> = match &expected {
-      Some(ty) if ty.nominal_decl() == Some(&decl) => match ty.data() {
-        TypeData::Nominal { args, .. } => args.clone(),
-        _ => Vec::new(),
-      },
-      _ => Vec::new(),
-    };
-    let variant_name = if is_variant {
-      Some(target.name.as_str())
-    } else {
-      None
-    };
-    let (fields, map) = self.constructor_fields(origin, variant_name, &expected_args);
     let nominal_ty = {
       let args_for_nominal: Vec<Type> = map
         .iter()
@@ -337,6 +351,10 @@ impl Checker<'_> {
     fields.get(positional).map(|field| field.ty.clone())
   }
 
+  #[allow(
+    clippy::too_many_lines,
+    reason = "one arm per constructor kind, plus the bare-package fallback"
+  )]
   pub(super) fn constructor_value_type(
     &mut self,
     target: &ConstructorTarget,
@@ -360,6 +378,44 @@ impl Checker<'_> {
       ConstructorKind::Struct | ConstructorKind::Variant => {
         let is_variant = target.kind == ConstructorKind::Variant;
         let Some(origin) = self.constructor_origin(target, segments) else {
+          // A bare package's `@togi` struct/enum tag (see
+          // `constructor_nominal_call`): typed fields under the
+          // package nominal key, no source origin.
+          if let Some((bare_decl, _fields, _map)) = self.bare_pkg_ctor_fields(target, segments, &[])
+          {
+            let expected_args: Vec<Type> = expected
+              .and_then(|ty| match self.resolve(ty).data() {
+                TypeData::Function { ret, .. } => match ret.data() {
+                  TypeData::Nominal {
+                    decl: ret_decl,
+                    args,
+                    ..
+                  } if *ret_decl == bare_decl => Some(args.clone()),
+                  _ => None,
+                },
+                _ => None,
+              })
+              .unwrap_or_default();
+            let (decl, fields, map) =
+              match self.bare_pkg_ctor_fields(target, segments, &expected_args) {
+                Some((decl, fields, map)) => (decl, fields, map),
+                None => (bare_decl, Vec::new(), BTreeMap::new()),
+              };
+            let nominal_args: Vec<Type> = map
+              .iter()
+              .map(|((_, index), ty)| (*index, ty.clone()))
+              .collect::<BTreeMap<_, _>>()
+              .into_values()
+              .collect();
+            let nominal = Type::nominal(decl, nominal_args);
+            if fields.is_empty() {
+              return nominal;
+            }
+            return Type::function(
+              fields.iter().map(|field| field.ty.clone()).collect(),
+              nominal,
+            );
+          }
           let name = if is_variant {
             target.enum_name.clone()
           } else {

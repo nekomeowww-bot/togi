@@ -14,6 +14,7 @@ use super::{
   SourceFile,
   StructItem,
   exported_decl,
+  imports::split_bare_specifier,
   module_item_tree,
   target_module,
 };
@@ -285,6 +286,484 @@ pub(super) fn lenient_declared_decl(
   None
 }
 
+/// A struct/enum declaration a bare package's `@togi` interface tags
+/// export as `imported`, for constructor resolution: HIR needs only
+/// names (fields, variants, discriminant) — the typed fields live in
+/// `togi_types::pkg_interface`. `None` for uninstalled packages,
+/// non-togi or unreadable interfaces, and non-struct/enum exports
+/// (the import then resolves as a plain value, as before).
+fn bare_pkg_decl(
+  db: &dyn Db,
+  package: Package,
+  source: &str,
+  imported: &str,
+  local: &str,
+) -> Option<ExportedDecl> {
+  let (pkg, sub) = split_bare_specifier(source)?;
+  let root = package.root(db);
+  if root.is_empty() {
+    return None;
+  }
+  let mut pkg_dir = None;
+  for anc in std::path::Path::new(root).ancestors() {
+    let cand = anc.join("node_modules").join(&pkg);
+    if cand.join("package.json").is_file() || cand.is_dir() {
+      pkg_dir = Some(cand);
+      break;
+    }
+  }
+  let pkg_dir = pkg_dir?;
+  let pkg_json: Option<serde_json::Value> = std::fs::read_to_string(pkg_dir.join("package.json"))
+    .ok()
+    .and_then(|text| serde_json::from_str(&text).ok());
+  let dts = bare_pkg_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
+  let text = std::fs::read_to_string(&dts).ok()?;
+  if !interface_readable(&text) {
+    return None;
+  }
+  let origin = format!("node_modules/{pkg}");
+  for sig in bare_tag_signatures(&text, "struct") {
+    if let Some((name, rest)) = tag_decl_head(&sig, "struct")
+      && name == imported
+    {
+      let fields = tag_field_names(rest);
+      return Some(ExportedDecl::Struct(ConstructorTarget {
+        kind: ConstructorKind::Struct,
+        enum_name: String::new(),
+        name: imported.to_owned(),
+        tag: String::new(),
+        fields,
+        invariants: Vec::new(),
+      }));
+    }
+  }
+  for sig in bare_tag_signatures(&text, "enum") {
+    if let Some((name, rest)) = tag_decl_head(&sig, "enum")
+      && name == imported
+    {
+      let variants = tag_variants(rest);
+      // `EnumDecl::from_item` cannot be used (no item tree); these
+      // fields are exactly what resolution reads.
+      let decl = EnumDecl {
+        origin: (origin, imported.to_owned()),
+        name: local.to_owned(),
+        tag: tag_attr_value(&sig),
+        variants,
+      };
+      return Some(ExportedDecl::Enum(decl));
+    }
+  }
+  None
+}
+
+/// Whether `text` carries a readable supported `@togi-interface`
+/// version (current or previous, ADR-0028), mirroring
+/// `togi_types::pkg_interface::interface_version`.
+fn interface_readable(text: &str) -> bool {
+  let Some(after) = text.split("@togi-interface").nth(1) else {
+    return false;
+  };
+  let rest = after.trim_start();
+  let digits_len = rest.chars().take_while(char::is_ascii_digit).count();
+  if digits_len == 0 {
+    return false;
+  }
+  if rest
+    .chars()
+    .nth(digits_len)
+    .is_some_and(|ch| !(ch.is_whitespace() || ch == '*'))
+  {
+    return false;
+  }
+  rest[.. digits_len]
+    .parse::<u32>()
+    .is_ok_and(|version| version <= 1)
+}
+
+/// The `.d.ts` a bare specifier's subpath resolves to under
+/// `pkg_dir`: the `exports` entry's `types`-preferred strings, then
+/// the `types`/`typings` fields, then the conventional fallbacks;
+/// no fallback past an `exports` boundary that does not match.
+#[allow(
+  clippy::too_many_lines,
+  reason = "one branch per exports shape, mirroring `togi_types` resolution"
+)]
+fn bare_pkg_dts(
+  pkg_dir: &std::path::Path,
+  pkg_json: Option<&serde_json::Value>,
+  sub: &str,
+) -> Option<std::path::PathBuf> {
+  use serde_json::Value as Json;
+  let mut cands: Vec<std::path::PathBuf> = Vec::new();
+  let mut push_candidate = |rel: &str| {
+    let rel = rel.strip_prefix("./").unwrap_or(rel);
+    if rel.is_empty() {
+      return;
+    }
+    let path = pkg_dir.join(rel);
+    let name = path
+      .file_name()
+      .and_then(|n| n.to_str())
+      .unwrap_or_default()
+      .to_owned();
+    if name.ends_with(".d.ts") || name.ends_with(".d.mts") || name.ends_with(".d.cts") {
+      cands.push(path);
+      return;
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+      Some("js") => cands.push(path.with_extension("d.ts")),
+      Some("mjs") => {
+        cands.push(path.with_extension("d.mts"));
+        cands.push(path.with_extension("d.ts"));
+      },
+      Some("cjs") => {
+        cands.push(path.with_extension("d.cts"));
+        cands.push(path.with_extension("d.ts"));
+      },
+      None if !name.contains('.') => {
+        cands.push(path.with_extension("d.ts"));
+        cands.push(path.with_extension("d.mts"));
+        cands.push(path.with_extension("d.cts"));
+        cands.push(path.join("index.d.ts"));
+      },
+      _ => {},
+    }
+  };
+  let mut has_exports = false;
+  let mut exports_matched = false;
+  if let Some(json) = pkg_json
+    && let Some(exports) = json.get("exports")
+  {
+    has_exports = true;
+    let key = if sub.is_empty() {
+      ".".to_owned()
+    } else {
+      format!("./{sub}")
+    };
+    let collect = |value: &Json, strings: &mut Vec<String>| {
+      collect_condition_strings(value, strings);
+    };
+    match exports {
+      Json::String(_) | Json::Array(_) =>
+        if sub.is_empty() {
+          exports_matched = true;
+          let mut strings = Vec::new();
+          collect(exports, &mut strings);
+          for s in strings {
+            push_candidate(&s);
+          }
+        },
+      Json::Object(entries) => {
+        if !entries.is_empty() && entries.iter().all(|(k, _)| !k.starts_with('.')) {
+          if sub.is_empty() {
+            exports_matched = true;
+            let mut strings = Vec::new();
+            collect(exports, &mut strings);
+            for s in strings {
+              push_candidate(&s);
+            }
+          }
+        } else {
+          let mut scored: Vec<(usize, &Json)> = Vec::new();
+          for (k, v) in entries {
+            let matched = k.find('*').map_or_else(
+              || k == &key,
+              |star| {
+                let (pre, suf) = (&k[.. star], &k[star + 1 ..]);
+                key.len() >= pre.len() + suf.len() && key.starts_with(pre) && key.ends_with(suf)
+              },
+            );
+            if matched {
+              scored.push((k.find('*').unwrap_or(k.len()), v));
+            }
+          }
+          exports_matched = !scored.is_empty();
+          scored.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+          for (_, v) in scored {
+            let mut strings = Vec::new();
+            collect(v, &mut strings);
+            for s in strings {
+              push_candidate(&s);
+            }
+          }
+        }
+      },
+      _ => {},
+    }
+    if sub.is_empty() {
+      for field in ["types", "typings"] {
+        if let Some(s) = json.get(field).and_then(Json::as_str) {
+          push_candidate(s);
+        }
+      }
+    }
+    if !exports_matched {
+      return None;
+    }
+  }
+  if !has_exports {
+    if sub.is_empty() {
+      push_candidate("index.d.ts");
+      push_candidate("dist/index.d.ts");
+    } else {
+      push_candidate(&format!("./{sub}"));
+    }
+  }
+  cands.into_iter().find(|path| path.is_file())
+}
+
+/// The string leaves of an exports value, `types`-condition first
+/// (a present preferred condition hides the rest, as in Node
+/// resolution in `togi_types`).
+fn collect_condition_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+  use serde_json::Value as Json;
+  match value {
+    Json::String(s) => out.push(s.clone()),
+    Json::Array(items) =>
+      for item in items {
+        collect_condition_strings(item, out);
+      },
+    Json::Object(entries) => {
+      for key in ["types", "typings", "import", "default", "require"] {
+        if let Some(inner) = entries.get(key) {
+          collect_condition_strings(inner, out);
+          return;
+        }
+      }
+      for (_, inner) in entries {
+        collect_condition_strings(inner, out);
+      }
+    },
+    _ => {},
+  }
+}
+
+/// Every `@togi <keyword> …` tag body in `text`, mirroring
+/// `togi_dts::interface::parse_togi_dts_interface`.
+fn bare_tag_signatures(text: &str, keyword: &str) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut rest = text;
+  while let Some(index) = rest.find("@togi") {
+    let after = &rest[index + "@togi".len() ..];
+    if after.starts_with('-')
+      || after
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    {
+      rest = after;
+      continue;
+    }
+    let line_end = after.find('\n').unwrap_or(after.len());
+    let comment_end = after.find("*/").unwrap_or(after.len());
+    let end = line_end.min(comment_end);
+    let body = after[.. end].trim().trim_start_matches('*').trim();
+    let stripped = strip_tag_attrs(body);
+    if stripped.starts_with(keyword) && stripped[keyword.len() ..].starts_with(char::is_whitespace)
+    {
+      out.push(body.to_owned());
+    }
+    rest = &after[end ..];
+  }
+  out
+}
+
+/// Drops leading `#[…]` attribute groups from a tag signature.
+fn strip_tag_attrs(signature: &str) -> &str {
+  let mut body = signature.trim_start();
+  while let Some(rest) = body.strip_prefix("#[")
+    && let Some(end) = rest.find(']')
+  {
+    body = rest[end + 1 ..].trim_start();
+  }
+  body
+}
+
+/// The `#[tag('…')]` discriminant of an enum tag, else `type`.
+fn tag_attr_value(signature: &str) -> String {
+  let mut body = signature.trim_start();
+  while let Some(rest) = body.strip_prefix("#[")
+    && let Some(end) = rest.find(']')
+  {
+    let attr = rest[.. end].trim();
+    if let Some(value) = attr.strip_prefix("tag(").and_then(|v| v.strip_suffix(')')) {
+      let value = value.trim();
+      let inner = value
+        .strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .unwrap_or(value);
+      let mut out = String::with_capacity(inner.len());
+      let mut chars = inner.chars();
+      while let Some(ch) = chars.next() {
+        if ch == '\\' {
+          if let Some(escaped) = chars.next() {
+            out.push(escaped);
+          }
+        } else {
+          out.push(ch);
+        }
+      }
+      return out;
+    }
+    body = rest[end + 1 ..].trim_start();
+  }
+  "type".to_owned()
+}
+
+/// The `(name, rest)` of a tag signature: the identifier after the
+/// keyword, any `<…>` generics skipped, and the remaining text.
+fn tag_decl_head<'a>(signature: &'a str, keyword: &str) -> Option<(String, &'a str)> {
+  let body = strip_tag_attrs(signature);
+  let after = body.strip_prefix(keyword)?.trim_start();
+  let end = after
+    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    .unwrap_or(after.len());
+  if end == 0 {
+    return None;
+  }
+  let name = after[.. end].to_owned();
+  let rest = after[end ..].trim_start();
+  if rest.starts_with('<') {
+    let close = matching_tag(rest, 0, '<', '>')?;
+    return Some((name, rest[close + 1 ..].trim_start()));
+  }
+  Some((name, rest))
+}
+
+/// The index of the bracket closing the one at `open`, if any (the
+/// `>` of `->` does not close `<…>`).
+fn matching_tag(text: &str, open: usize, open_ch: char, close_ch: char) -> Option<usize> {
+  let mut depth: i32 = 0;
+  let mut prev: Option<char> = None;
+  for (index, ch) in text.char_indices() {
+    if index < open {
+      continue;
+    }
+    let is_arrow_gt = close_ch == '>' && ch == '>' && prev == Some('-');
+    if ch == open_ch {
+      depth += 1;
+    } else if ch == close_ch && !is_arrow_gt {
+      depth -= 1;
+      if depth == 0 {
+        return Some(index);
+      }
+    }
+    prev = Some(ch);
+  }
+  None
+}
+
+/// Splits `text` on top-level commas (inside `<>`, `()`, `{}`, `[]`
+/// commas do not split).
+fn split_tag_top_level(text: &str) -> Vec<&str> {
+  let mut parts = Vec::new();
+  let mut depth: i32 = 0;
+  let mut prev: Option<char> = None;
+  let mut start = 0_usize;
+  for (index, ch) in text.char_indices() {
+    match ch {
+      '<' | '(' | '{' | '[' => depth += 1,
+      '>' if prev == Some('-') => {},
+      '>' | ')' | '}' | ']' => depth -= 1,
+      ',' if depth <= 0 => {
+        parts.push(&text[start .. index]);
+        start = index + 1;
+      },
+      _ => {},
+    }
+    prev = Some(ch);
+  }
+  parts.push(&text[start ..]);
+  parts
+}
+
+/// The top-level `:` of one field part, if any.
+fn tag_top_level_colon(text: &str) -> Option<usize> {
+  let mut depth: i32 = 0;
+  let mut prev: Option<char> = None;
+  for (index, ch) in text.char_indices() {
+    match ch {
+      '<' | '(' | '{' | '[' => depth += 1,
+      '>' if prev == Some('-') => {},
+      '>' | ')' | '}' | ']' => depth -= 1,
+      ':' if depth <= 0 => return Some(index),
+      _ => {},
+    }
+    prev = Some(ch);
+  }
+  None
+}
+
+/// The field names of a struct tag body: named fields from a
+/// `{ … }` body, one unnamed field per `(…)` part, none for a unit.
+fn tag_field_names(rest: &str) -> Vec<Option<String>> {
+  if rest.starts_with('(') {
+    let Some(close) = matching_tag(rest, 0, '(', ')') else {
+      return Vec::new();
+    };
+    let inner = &rest[1 .. close];
+    if inner.trim().is_empty() {
+      return Vec::new();
+    }
+    return split_tag_top_level(inner)
+      .iter()
+      .filter(|part| !part.trim().is_empty())
+      .map(|_| None)
+      .collect();
+  }
+  if rest.starts_with('{') {
+    let Some(close) = matching_tag(rest, 0, '{', '}') else {
+      return Vec::new();
+    };
+    let inner = &rest[1 .. close];
+    if inner.trim().is_empty() {
+      return Vec::new();
+    }
+    return split_tag_top_level(inner)
+      .iter()
+      .filter(|part| !part.trim().is_empty())
+      .map(|part| tag_top_level_colon(part).map(|colon| part[.. colon].trim().to_owned()))
+      .collect();
+  }
+  Vec::new()
+}
+
+/// The variants of an enum tag body: `(name, field names)` per
+/// comma-separated member.
+fn tag_variants(rest: &str) -> Vec<(String, Vec<Option<String>>)> {
+  let Some(close) = rest
+    .starts_with('{')
+    .then(|| matching_tag(rest, 0, '{', '}'))
+  else {
+    return Vec::new();
+  };
+  let Some(close) = close else {
+    return Vec::new();
+  };
+  let inner = &rest[1 .. close];
+  if inner.trim().is_empty() {
+    return Vec::new();
+  }
+  let mut out = Vec::new();
+  for part in split_tag_top_level(inner) {
+    let part = part.trim();
+    if part.is_empty() {
+      continue;
+    }
+    let end = part
+      .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+      .unwrap_or(part.len());
+    if end == 0 {
+      continue;
+    }
+    out.push((
+      part[.. end].to_owned(),
+      tag_field_names(part[end ..].trim_start()),
+    ));
+  }
+  out
+}
+
 /// Whether a relative specifier carries no file extension (ADR-0031
 /// requires one).
 pub(super) fn missing_extension_specifier(source: &str) -> bool {
@@ -357,6 +836,17 @@ pub(super) fn ctor_env(
               exported_decl(db, package, module, "default", &binding.local),
             _ => None,
           };
+          // No source module: a bare package's `@togi` struct/enum
+          // tags are the declaration (ADR-0028).
+          let decl = decl.or_else(|| {
+            if binding.kind == ImportBindingKind::Named {
+              source.and_then(|source| {
+                bare_pkg_decl(db, package, source, &binding.imported, &binding.local)
+              })
+            } else {
+              None
+            }
+          });
           let kind = match decl {
             Some(ExportedDecl::Struct(target)) => {
               env.imported_structs.insert(binding.local.clone(), target);

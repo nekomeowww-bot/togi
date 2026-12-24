@@ -202,7 +202,7 @@ fn exports_boundary_diagnostic(
 
 /// `(package, subpath)` of a bare specifier (`pkg/a/b`, `@s/pkg/x`);
 /// `None` for relative/absolute specifiers.
-fn split_bare_specifier(specifier: &str) -> Option<(String, String)> {
+pub(super) fn split_bare_specifier(specifier: &str) -> Option<(String, String)> {
   if specifier.is_empty()
     || specifier.starts_with("./")
     || specifier.starts_with("../")

@@ -5,6 +5,7 @@ use super::{
   ConstructorTarget,
   EFFECT_MISMATCH_CODE,
   IssueAt,
+  Item,
   TYPE_MISMATCH_CODE,
   Type,
   TypeData,
@@ -95,6 +96,7 @@ impl Checker<'_> {
           std::slice::from_ref(&target.enum_name),
         )
         .map(|origin| decl_key_of(self.db, origin))
+        .or_else(|| self.bare_pkg_pattern_decl(&target.enum_name))
       },
       ConstructorKind::Struct => resolve_decl_for_path(
         self.db,
@@ -102,8 +104,32 @@ impl Checker<'_> {
         self.file,
         std::slice::from_ref(&target.name),
       )
-      .map(|origin| decl_key_of(self.db, origin)),
+      .map(|origin| decl_key_of(self.db, origin))
+      .or_else(|| self.bare_pkg_pattern_decl(&target.name)),
     }
+  }
+
+  /// The nominal key of a constructor whose declaration is a bare
+  /// package's `@togi` struct/enum tag (no source origin): the
+  /// import binding introducing `local` names the package module
+  /// key and the exported declaration. Pattern constructor ids
+  /// must match the domain's, which uses this same key.
+  fn bare_pkg_pattern_decl(&self, local: &str) -> Option<crate::ty::DeclKey> {
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      if let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| binding.local == local)
+        && let Some(source) = import.source.as_deref()
+        && let Some(module) = crate::pkg_interface::bare_pkg_module_key(source)
+      {
+        return Some(crate::ty::DeclKey::new(module, binding.imported.clone()));
+      }
+    }
+    None
   }
 
   /// The nominal declaration an expected type names: the type itself,

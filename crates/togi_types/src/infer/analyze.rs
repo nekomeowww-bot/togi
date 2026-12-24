@@ -388,19 +388,22 @@ impl Checker<'_> {
       _ => Vec::new(),
     };
     let variant = (target.kind == ConstructorKind::Variant).then_some(target.name.as_str());
-    self.constructor_origin(target, &[]).map_or_else(
-      || {
-        target
+    match self.constructor_origin(target, &[]) {
+      Some(origin) => self.constructor_fields(origin, variant, &expected_args).0,
+      // A bare package's `@togi` tag carries the field types
+      // without a source origin (see `bare_pkg_ctor_fields`).
+      None => match self.bare_pkg_ctor_fields(target, &[], &expected_args) {
+        Some((_, fields, _)) => fields,
+        None => target
           .fields
           .iter()
           .map(|name| FieldSig {
             name: name.clone(),
             ty: Type::extern_(),
           })
-          .collect::<Vec<_>>()
+          .collect(),
       },
-      |origin| self.constructor_fields(origin, variant, &expected_args).0,
-    )
+    }
   }
 }
 

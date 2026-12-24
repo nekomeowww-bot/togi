@@ -363,28 +363,7 @@ pub fn bare_pkg_fn_type_with_origin(
   specifier: &str,
   imported: &str,
 ) -> Option<(Type, PathBuf)> {
-  let (pkg, sub) = split_bare(specifier)?;
-  let root = package.root(db);
-  let pkg_dir = find_pkg_dir(root, &pkg)?;
-  let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
-  let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
-  let text = std::fs::read_to_string(&dts).ok()?;
-  let readable =
-    |version: u32| (PREVIOUS_INTERFACE_VERSION ..= SUPPORTED_INTERFACE_VERSION).contains(&version);
-  match interface_version(&text) {
-    Some(version) if readable(version) => {},
-    // A newer format than this build reads: plain-`.d.ts` fallback.
-    Some(_) => {
-      warn_unreadable_interface(&pkg, &dts);
-      return None;
-    },
-    // Tags survived but the header is gone: a stripped togi package.
-    None if has_togi_tags(&text) => {
-      warn_unreadable_interface(&pkg, &dts);
-      return None;
-    },
-    None => return None,
-  }
+  let (pkg, dts, text) = bare_pkg_interface_text(db, package, specifier)?;
   let module_key = format!("node_modules/{pkg}");
   for sig in fn_tag_signatures(&text) {
     if let Some(ty) = parse_fn_signature(&sig, &module_key) {
@@ -395,6 +374,107 @@ pub fn bare_pkg_fn_type_with_origin(
     }
   }
   None
+}
+
+/// The module key a bare package's declarations are nominal under
+/// (`node_modules/<pkg>`, the same key [`parse_type`] uses for names
+/// inside the package's own `@togi` signatures).
+#[must_use]
+pub fn bare_pkg_module_key(specifier: &str) -> Option<String> {
+  let (pkg, _sub) = split_bare(specifier)?;
+  Some(format!("node_modules/{pkg}"))
+}
+
+/// The fields of a bare-package struct/variant declaration:
+/// `(name, type)` in declaration order; `None` name for a bare
+/// field type.
+pub type BarePkgFields = Vec<(Option<String>, Type)>;
+
+/// A struct or enum declaration recovered from a bare package's
+/// `@togi struct` / `@togi enum` tags, with typed fields.
+#[derive(Clone, Debug)]
+pub enum BarePkgTypeDecl {
+  /// `struct Name<…> { … }` (or a newtype `(T)` / unit).
+  Struct {
+    /// Generic parameter names, in order.
+    generics: Vec<String>,
+    /// Fields in declaration order.
+    fields: BarePkgFields,
+  },
+  /// `enum Name<…> { … }`.
+  Enum {
+    /// The discriminant key (`#[tag('…')]`, else `type`).
+    tag: String,
+    /// Generic parameter names, in order.
+    generics: Vec<String>,
+    /// Variants in declaration order: `(name, fields)`.
+    variants: Vec<(String, BarePkgFields)>,
+  },
+}
+
+/// The struct/enum declaration `specifier` exports as `imported`
+/// from its `@togi` interface tags, if any.
+///
+/// `None` for uninstalled packages, non-togi `.d.ts` files,
+/// unreadable interface versions (with the one-time upgrade
+/// warning, as for functions), and non-struct/enum exports.
+#[must_use]
+pub fn bare_pkg_type_decl(
+  db: &dyn Db,
+  package: Package,
+  specifier: &str,
+  imported: &str,
+) -> Option<BarePkgTypeDecl> {
+  let (pkg, _dts, text) = bare_pkg_interface_text(db, package, specifier)?;
+  let module_key = format!("node_modules/{pkg}");
+  for sig in tag_signatures(&text, "struct") {
+    if let Some((name, decl)) = parse_struct_tag(&sig, &module_key)
+      && name == imported
+    {
+      return Some(decl);
+    }
+  }
+  for sig in tag_signatures(&text, "enum") {
+    if let Some((name, decl)) = parse_enum_tag(&sig, &module_key)
+      && name == imported
+    {
+      return Some(decl);
+    }
+  }
+  None
+}
+
+/// The resolved `@togi` interface text of `specifier`: `(package,
+/// .d.ts path, text)`. `None` when no readable supported interface
+/// resolves (uninstalled, non-togi, or an unreadable version, which
+/// warns once as in [`bare_pkg_fn_type_with_origin`]).
+fn bare_pkg_interface_text(
+  db: &dyn Db,
+  package: Package,
+  specifier: &str,
+) -> Option<(String, PathBuf, String)> {
+  let (pkg, sub) = split_bare(specifier)?;
+  let root = package.root(db);
+  let pkg_dir = find_pkg_dir(root, &pkg)?;
+  let pkg_json = fs_read_json(&pkg_dir.join("package.json"));
+  let dts = resolve_dts(&pkg_dir, pkg_json.as_ref(), &sub)?;
+  let text = std::fs::read_to_string(&dts).ok()?;
+  let readable =
+    |version: u32| (PREVIOUS_INTERFACE_VERSION ..= SUPPORTED_INTERFACE_VERSION).contains(&version);
+  match interface_version(&text) {
+    Some(version) if readable(version) => Some((pkg, dts, text)),
+    // A newer format than this build reads: plain-`.d.ts` fallback.
+    Some(_) => {
+      warn_unreadable_interface(&pkg, &dts);
+      None
+    },
+    // Tags survived but the header is gone: a stripped togi package.
+    None if has_togi_tags(&text) => {
+      warn_unreadable_interface(&pkg, &dts);
+      None
+    },
+    None => None,
+  }
 }
 
 // ---------- same-package entry-module boundary (ADR-0031) ----------
@@ -939,6 +1019,11 @@ fn warn_unreadable_interface(pkg: &str, dts: &Path) {
 
 /// Every `@togi fn …` tag body, in source order.
 fn fn_tag_signatures(dts: &str) -> Vec<String> {
+  tag_signatures(dts, "fn")
+}
+
+/// Every `@togi <keyword> …` tag body, in source order.
+fn tag_signatures(dts: &str, keyword: &str) -> Vec<String> {
   let mut out = Vec::new();
   let mut rest = dts;
   while let Some(index) = rest.find("@togi") {
@@ -957,7 +1042,7 @@ fn fn_tag_signatures(dts: &str) -> Vec<String> {
     let end = line_end.min(comment_end);
     let text = after[.. end].trim().trim_start_matches('*').trim();
     let body = strip_attrs(text);
-    if body.starts_with("fn ") {
+    if body.starts_with(keyword) && body[keyword.len() ..].starts_with(char::is_whitespace) {
       out.push(text.to_owned());
     }
     rest = &after[end ..];
@@ -1355,6 +1440,176 @@ fn parse_fn_signature(signature: &str, module: &str) -> Option<Type> {
     parse_type(ret_text, &ctx),
     row,
   ))
+}
+
+/// The `(name, generics, rest)` of a `struct`/`enum` tag signature:
+/// the identifier after the keyword, any `<…>` generics, and the text
+/// after them.
+fn tag_decl_head<'a>(signature: &'a str, keyword: &str) -> Option<(String, Vec<String>, &'a str)> {
+  let body = strip_attrs(signature);
+  let after = body.strip_prefix(keyword)?.trim_start();
+  let end = after
+    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    .unwrap_or(after.len());
+  if end == 0 {
+    return None;
+  }
+  let name = after[.. end].to_owned();
+  let rest = after[end ..].trim_start();
+  if let Some(stripped) = rest.strip_prefix('<') {
+    let full = format!("<{stripped}");
+    let close = matching(&full, 0, '<', '>')?;
+    let inner = &full[1 .. close];
+    let generics = split_top_level(inner, ',')
+      .iter()
+      .map(|g| {
+        g.trim()
+          .trim_start_matches("type ")
+          .split_whitespace()
+          .next()
+          .unwrap_or_default()
+          .trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '_'))
+          .to_owned()
+      })
+      .filter(|g| !g.is_empty())
+      .collect();
+    return Some((name, generics, rest[close + 1 ..].trim_start()));
+  }
+  Some((name, Vec::new(), rest))
+}
+
+/// The fields of a `{ … }` tag body: `name: Type` parts (a part
+/// without a top-level colon is a bare field type).
+fn parse_tag_named_fields(inner: &str, ctx: &TypeCtx) -> Vec<(Option<String>, Type)> {
+  if inner.trim().is_empty() {
+    return Vec::new();
+  }
+  split_top_level(inner, ',')
+    .iter()
+    .filter(|part| !part.trim().is_empty())
+    .map(|part| {
+      top_level_colon(part).map_or_else(
+        || (None, parse_type(part, ctx)),
+        |colon| {
+          (
+            Some(part[.. colon].trim().to_owned()),
+            parse_type(&part[colon + 1 ..], ctx),
+          )
+        },
+      )
+    })
+    .collect()
+}
+
+/// The fields of a `(…)` tag body: bare field types, unnamed.
+fn parse_tag_tuple_fields(inner: &str, ctx: &TypeCtx) -> Vec<(Option<String>, Type)> {
+  if inner.trim().is_empty() {
+    return Vec::new();
+  }
+  split_top_level(inner, ',')
+    .iter()
+    .filter(|part| !part.trim().is_empty())
+    .map(|part| (None, parse_type(part, ctx)))
+    .collect()
+}
+
+/// Parses an `@togi struct …` tag into `(name, declaration)`.
+fn parse_struct_tag(signature: &str, module: &str) -> Option<(String, BarePkgTypeDecl)> {
+  let (name, generics, rest) = tag_decl_head(signature, "struct")?;
+  let ctx = TypeCtx {
+    generics: generics.clone(),
+    owner: format!("{module}#{name}"),
+    module: module.to_owned(),
+  };
+  let fields = if rest.starts_with('(') {
+    let close = matching(rest, 0, '(', ')')?;
+    parse_tag_tuple_fields(&rest[1 .. close], &ctx)
+  } else if rest.starts_with('{') {
+    let close = matching(rest, 0, '{', '}')?;
+    parse_tag_named_fields(&rest[1 .. close], &ctx)
+  } else {
+    Vec::new()
+  };
+  Some((name, BarePkgTypeDecl::Struct { generics, fields }))
+}
+
+/// The `#[tag('…')]` discriminant of an enum tag signature, if
+/// written among its leading attributes; `type` otherwise.
+fn tag_attr_value(signature: &str) -> String {
+  let mut body = signature.trim_start();
+  while let Some(rest) = body.strip_prefix("#[")
+    && let Some(end) = rest.find(']')
+  {
+    let attr = rest[.. end].trim();
+    if let Some(value) = attr.strip_prefix("tag(").and_then(|v| v.strip_suffix(')')) {
+      let value = value.trim();
+      let inner = value
+        .strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .unwrap_or(value);
+      let mut out = String::with_capacity(inner.len());
+      let mut chars = inner.chars();
+      while let Some(ch) = chars.next() {
+        if ch == '\\' {
+          if let Some(escaped) = chars.next() {
+            out.push(escaped);
+          }
+        } else {
+          out.push(ch);
+        }
+      }
+      return out;
+    }
+    body = rest[end + 1 ..].trim_start();
+  }
+  "type".to_owned()
+}
+
+/// Parses an `@togi enum …` tag into `(name, declaration)`.
+fn parse_enum_tag(signature: &str, module: &str) -> Option<(String, BarePkgTypeDecl)> {
+  let (name, generics, rest) = tag_decl_head(signature, "enum")?;
+  let ctx = TypeCtx {
+    generics: generics.clone(),
+    owner: format!("{module}#{name}"),
+    module: module.to_owned(),
+  };
+  let mut variants = Vec::new();
+  if rest.starts_with('{') {
+    let close = matching(rest, 0, '{', '}')?;
+    let inner = &rest[1 .. close];
+    if !inner.trim().is_empty() {
+      for part in split_top_level(inner, ',') {
+        let part = part.trim();
+        if part.is_empty() {
+          continue;
+        }
+        let vend = part
+          .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+          .unwrap_or(part.len());
+        if vend == 0 {
+          continue;
+        }
+        let vname = part[.. vend].to_owned();
+        let frest = part[vend ..].trim_start();
+        let fields = if frest.starts_with('(') {
+          let fclose = matching(frest, 0, '(', ')')?;
+          parse_tag_tuple_fields(&frest[1 .. fclose], &ctx)
+        } else if frest.starts_with('{') {
+          let fclosed_at = matching(frest, 0, '{', '}')?;
+          parse_tag_named_fields(&frest[1 .. fclosed_at], &ctx)
+        } else {
+          Vec::new()
+        };
+        variants.push((vname, fields));
+      }
+    }
+  }
+  let tag = tag_attr_value(signature);
+  Some((name, BarePkgTypeDecl::Enum {
+    tag,
+    generics,
+    variants,
+  }))
 }
 
 // ---------- pure extern annotations and lists (ADR-0016, sources 2+3) ----------
@@ -2661,7 +2916,63 @@ mod pure_tests {
 
 #[cfg(test)]
 mod interface_tests {
-  use super::{has_togi_tags, interface_version};
+  use super::{
+    BarePkgTypeDecl,
+    has_togi_tags,
+    interface_version,
+    parse_enum_tag,
+    parse_struct_tag,
+  };
+  use crate::Type;
+
+  #[test]
+  fn struct_and_enum_tags_parse_typed_fields() {
+    let (name, decl) = parse_struct_tag(
+      "struct User { name: String, age: Int }",
+      "node_modules/dep-types",
+    )
+    .unwrap();
+    assert_eq!(name, "User");
+    assert!(matches!(
+      decl,
+      BarePkgTypeDecl::Struct { fields, .. }
+        if fields == [
+          (Some("name".to_owned()), Type::string()),
+          (Some("age".to_owned()), Type::int()),
+        ]
+    ));
+    let (name, decl) = parse_enum_tag(
+      "enum Role { Member(String), Guest }",
+      "node_modules/dep-types",
+    )
+    .unwrap();
+    assert_eq!(name, "Role");
+    assert!(matches!(
+      decl,
+      BarePkgTypeDecl::Enum { tag, variants, .. }
+        if tag == "type"
+          && variants == [
+            ("Member".to_owned(), vec![(None, Type::string())]),
+            ("Guest".to_owned(), Vec::new()),
+          ]
+    ));
+    // A newtype struct and a custom discriminant.
+    let (_name, decl) =
+      parse_struct_tag("#[derive(Eq)] struct UserId(String)", "node_modules/x").unwrap();
+    assert!(matches!(
+      decl,
+      BarePkgTypeDecl::Struct { fields, .. }
+        if fields == [(None, Type::string())]
+    ));
+    let (_name, decl) =
+      parse_enum_tag("#[tag('kind')] enum E { A { x: Int } }", "node_modules/x").unwrap();
+    assert!(matches!(
+      decl,
+      BarePkgTypeDecl::Enum { tag, variants, .. }
+        if tag == "kind"
+          && variants == [("A".to_owned(), vec![(Some("x".to_owned()), Type::int())])]
+    ));
+  }
 
   #[test]
   fn interface_versions_read_current_previous_and_future() {

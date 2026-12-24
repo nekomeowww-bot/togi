@@ -445,6 +445,54 @@ fn cross_pkg_source_entry_self_reference_boundary() {
   cleanup(&dir);
 }
 
+/// Builds a tiny struct/enum dep and installs it as
+/// `node_modules/dep-types` in `app`.
+fn install_types_dep(app: &Path) {
+  let dep = app.parent().unwrap().join("cross-pkg-dep-types-src");
+  let _ = fs::remove_dir_all(&dep);
+  fs::create_dir_all(dep.join("src")).unwrap();
+  write(
+    &dep,
+    "src/lib.tg",
+    "export struct User { name: String, age: Int }\nexport enum Role { Member(String), Guest }\n",
+  );
+  let (status, stdout, stderr) = run_togi(&dep, "build", ".");
+  assert_eq!(status, 0, "dep build must pass: {stdout}\n{stderr}");
+  let dts = fs::read_to_string(dep.join("dist/lib.d.ts"))
+    .unwrap_or_else(|_| panic!("dep .d.ts missing: {}", dep.join("dist/lib.d.ts").display()));
+  assert!(
+    dts.contains("@togi struct User { name: String, age: Int }")
+      && dts.contains("@togi enum Role { Member(String), Guest }"),
+    "dep .d.ts must carry struct/enum @togi tags:\n{dts}"
+  );
+  write(
+    app,
+    "node_modules/dep-types/package.json",
+    "{\n  \"name\": \"dep-types\",\n  \"exports\": {\n    \".\": {\n      \"types\": \"./dist/index.d.ts\",\n      \"import\": \"./dist/index.js\"\n    }\n  }\n}\n",
+  );
+  write(app, "node_modules/dep-types/dist/index.d.ts", &dts);
+  write(app, "node_modules/dep-types/dist/index.js", "export {};\n");
+}
+
+#[test]
+fn cross_pkg_struct_and_enum_constructors() {
+  let app = root("types-ctors");
+  install_types_dep(&app);
+
+  write(
+    &app,
+    "main.tg",
+    "import { User, Role } from 'dep-types'\n\nexport fn make() -> User = User { name: 'compiler', age: 3 }\n\nexport fn role() -> Role = Role::Member('compiler')\n",
+  );
+  let (status, _stdout, stderr) = run_togi(&app, "check", "main.tg");
+  assert_eq!(
+    status, 0,
+    "imported struct/enum constructors must check: {stderr}"
+  );
+  cleanup(&app);
+  cleanup(&app.parent().unwrap().join("cross-pkg-dep-types-src"));
+}
+
 #[test]
 fn cross_pkg_generic_fn_instantiates() {
   let app = root("generic");

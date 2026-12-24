@@ -2,7 +2,9 @@ use super::{
   Checker,
   CtorId,
   CtorInfo,
+  DeclKey,
   DomainInfo,
+  Item,
   Pat,
   Type,
   TypeData,
@@ -12,6 +14,74 @@ use super::{
 };
 
 impl Checker<'_> {
+  /// The domain of a nominal type declared only by a bare package's
+  /// `@togi` struct/enum tag (no source origin): the import binding
+  /// whose package module key and exported name match `decl` names
+  /// the tag, whose variants/fields are the constructors.
+  fn bare_pkg_domain(&mut self, decl: &DeclKey, args: &[Type]) -> Option<DomainInfo> {
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      let Some(source) = import.source.as_deref() else {
+        continue;
+      };
+      if crate::pkg_interface::bare_pkg_module_key(source).as_ref() != Some(&decl.module) {
+        continue;
+      }
+      for binding in &import.bindings {
+        if binding.imported != decl.name {
+          continue;
+        }
+        let Some(decl_tag) = crate::pkg_interface::bare_pkg_type_decl(
+          self.db,
+          self.package,
+          source,
+          &binding.imported,
+        ) else {
+          continue;
+        };
+        let owner = format!("{}#{}", decl.module, decl.name);
+        return Some(match decl_tag {
+          crate::pkg_interface::BarePkgTypeDecl::Enum {
+            generics, variants, ..
+          } => {
+            let map = self.instantiate_fields(&owner, &generics, args);
+            DomainInfo {
+              ctors: variants
+                .iter()
+                .map(|(name, fields)| CtorInfo {
+                  id: CtorId::Variant(decl.clone(), name.clone()),
+                  arg_types: fields
+                    .iter()
+                    .map(|(_, ty)| Self::subst_params(&map, ty))
+                    .collect(),
+                  arg_names: fields.iter().map(|(name, _)| name.clone()).collect(),
+                })
+                .collect(),
+              complete_possible: true,
+            }
+          },
+          crate::pkg_interface::BarePkgTypeDecl::Struct { generics, fields } => {
+            let map = self.instantiate_fields(&owner, &generics, args);
+            DomainInfo {
+              ctors: vec![CtorInfo {
+                id: CtorId::Struct(decl.clone()),
+                arg_types: fields
+                  .iter()
+                  .map(|(_, ty)| Self::subst_params(&map, ty))
+                  .collect(),
+                arg_names: fields.iter().map(|(name, _)| name.clone()).collect(),
+              }],
+              complete_possible: true,
+            }
+          },
+        });
+      }
+    }
+    None
+  }
+
   /// The constructors of one subject type's domain (Maranget's
   /// signature), for splitting a wildcard column. Only domains with
   /// finitely many constructors report `complete_possible`; the
@@ -107,7 +177,9 @@ impl Checker<'_> {
                   complete_possible: true,
                 }
               },
-              None => DomainInfo::opaque(),
+              None => self
+                .bare_pkg_domain(&decl, &args)
+                .unwrap_or_else(DomainInfo::opaque),
             },
           }
         },

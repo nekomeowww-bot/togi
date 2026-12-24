@@ -23,11 +23,15 @@ pub mod signatures;
 pub mod ty;
 
 pub use pkg_interface::{
+  BarePkgFields,
+  BarePkgTypeDecl,
   SUPPORTED_INTERFACE_VERSION,
   bare_pkg_fn_is_pure,
   bare_pkg_fn_type,
   bare_pkg_fn_type_with_origin,
+  bare_pkg_module_key,
   bare_pkg_resolved_dts,
+  bare_pkg_type_decl,
   bare_source_entry_exports,
   relative_fn_is_pure,
   split_bare,

@@ -249,12 +249,17 @@ impl Checker<'_> {
           TypeData::Nominal { args, .. } => args.clone(),
           _ => Vec::new(),
         };
-        let fields = self
-          .constructor_origin(target, &segments)
-          .map_or_default(|origin| {
+        let fields = match self.constructor_origin(target, &segments) {
+          Some(origin) => {
             let variant = (target.kind == ConstructorKind::Variant).then_some(target.name.as_str());
             self.constructor_fields(origin, variant, &expected_args).0
-          });
+          },
+          // A bare package's `@togi` struct/enum tag: typed fields
+          // without a source origin (see `bare_pkg_ctor_fields`).
+          None => self
+            .bare_pkg_ctor_fields(target, &segments, &expected_args)
+            .map_or_default(|(_, fields, _)| fields),
+        };
         for field in &info.fields {
           let field_ty = field.key.as_ref().map_or_else(
             || {

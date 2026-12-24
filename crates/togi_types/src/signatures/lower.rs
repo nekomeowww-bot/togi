@@ -212,17 +212,39 @@ impl<'a> LowerCtx<'a> {
       // JavaScript-side type: `Extern` for now.
       return Type::extern_();
     }
-    // An imported non-togi (JS/npm) binding used as a type
-    // (`import { Hono } from 'hono'`, then `-> Hono`): the extern
-    // class is a JavaScript-side type, `Extern` for now — never an
+    // An imported binding used as a type (`import { Hono } from
+    // 'hono'`, then `-> Hono`): a bare package whose `@togi`
+    // interface declares it a struct/enum gives the nominal type
+    // under the package module key; any other imported (JS/npm)
+    // binding is the extern class, `Extern` for now — never an
     // unresolved-type error. (Dotted names already returned above;
     // this covers the single-segment case explicitly.)
-    if names.len() == 1
-      && tree.items.iter().any(|item| {
-        matches!(item, Item::Import(import) if import.bindings.iter().any(|b| b.local == names[0]))
-      })
-    {
-      return Type::extern_();
+    if names.len() == 1 {
+      for item in &tree.items {
+        let Item::Import(import) = item else {
+          continue;
+        };
+        let Some(binding) = import
+          .bindings
+          .iter()
+          .find(|binding| binding.local == names[0])
+        else {
+          continue;
+        };
+        if let Some(source) = import.source.as_deref()
+          && let Some(module) = crate::pkg_interface::bare_pkg_module_key(source)
+          && crate::pkg_interface::bare_pkg_type_decl(
+            self.db,
+            self.package,
+            source,
+            &binding.imported,
+          )
+          .is_some()
+        {
+          return Type::nominal(DeclKey::new(module, binding.imported.clone()), lowered_args);
+        }
+        return Type::extern_();
+      }
     }
     let arg = |index: usize| {
       lowered_args
@@ -250,6 +272,10 @@ impl<'a> LowerCtx<'a> {
       "Option" => Type::option(arg(0)),
       "Result" => Type::result(arg(0), arg(1)),
       "Jsx" => Type::jsx(),
+      // #7: a JavaScript-global class name (`Request`, `URL`, …) with
+      // no user declaration above (which would have won) is an extern
+      // type, like a dotted or imported JS type.
+      _ if togi_hir::is_js_global_type(&names[0]) => Type::extern_(),
       // Any other built-in name without a togi meaning yet.
       _ => Type::extern_(),
     }

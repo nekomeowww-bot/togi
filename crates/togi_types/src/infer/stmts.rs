@@ -14,6 +14,7 @@ use super::{
   INT_EXPECTED_CODE,
   IfCondition,
   IssueAt,
+  Item,
   ItemId,
   MISSING_ANNOTATION_CODE,
   Pattern,
@@ -30,6 +31,14 @@ use super::{
   struct_fields,
   walk_expr,
 };
+
+/// `(decl key, instantiated fields, generic map)` of a constructor
+/// declared by a bare package's `@togi` tag.
+type BarePkgCtorFields = (
+  crate::ty::DeclKey,
+  Vec<FieldSig>,
+  BTreeMap<(String, u32), Type>,
+);
 
 impl Checker<'_> {
   /// Resolves a constructor target to its declaration origin, using the
@@ -102,6 +111,76 @@ impl Checker<'_> {
       })
       .collect();
     (instantiated, map)
+  }
+
+  /// The `(decl key, instantiated fields, generic map)` of a
+  /// constructor whose declaration lives in a bare package's `@togi`
+  /// interface (no togi source origin exists for it): the import
+  /// binding introducing the written type name names the package and
+  /// the exported declaration, whose tag carries the field types.
+  /// `None` for every other constructor (and for namespace paths,
+  /// whose bare-package form has no declaration origin either).
+  pub(super) fn bare_pkg_ctor_fields(
+    &mut self,
+    target: &ConstructorTarget,
+    written: &[String],
+    given_args: &[Type],
+  ) -> Option<BarePkgCtorFields> {
+    let local = match target.kind {
+      ConstructorKind::Variant if written.len() > 1 => written.first()?.as_str(),
+      ConstructorKind::Variant => target.enum_name.as_str(),
+      _ => written.first().map_or(target.name.as_str(), String::as_str),
+    };
+    if local.is_empty() {
+      return None;
+    }
+    let mut found = None;
+    for item in &self.tree.items {
+      let Item::Import(import) = item else {
+        continue;
+      };
+      if let Some(binding) = import
+        .bindings
+        .iter()
+        .find(|binding| binding.local == local)
+      {
+        found = Some((import.source.clone(), binding.imported.clone()));
+        break;
+      }
+    }
+    let (source, imported) = found?;
+    let source = source.as_deref()?;
+    let decl = crate::pkg_interface::bare_pkg_type_decl(self.db, self.package, source, &imported)?;
+    let (generics, raw_fields) = match (target.kind, decl) {
+      (
+        ConstructorKind::Struct,
+        crate::pkg_interface::BarePkgTypeDecl::Struct { generics, fields },
+      ) => (generics, fields),
+      (
+        ConstructorKind::Variant,
+        crate::pkg_interface::BarePkgTypeDecl::Enum {
+          generics, variants, ..
+        },
+      ) => {
+        let fields = variants
+          .iter()
+          .find(|(variant, _)| variant == &target.name)
+          .map(|(_, fields)| fields.clone())?;
+        (generics, fields)
+      },
+      _ => return None,
+    };
+    let module = crate::pkg_interface::bare_pkg_module_key(source)?;
+    let owner = format!("{module}#{imported}");
+    let map = self.instantiate_fields(&owner, &generics, given_args);
+    let fields = raw_fields
+      .iter()
+      .map(|(name, ty)| FieldSig {
+        name: name.clone(),
+        ty: Self::subst_params(&map, ty),
+      })
+      .collect();
+    Some((crate::ty::DeclKey::new(module, imported), fields, map))
   }
 
   /// Pre-binds a block's local `fn` names to fresh variables
