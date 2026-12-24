@@ -1572,6 +1572,47 @@ fn unwrap_or_on_nullable_extern_value_passes() {
       .any(|d| d.code() == EXTERN_TYPE_ERROR_CODE && d.message().contains("TS2322")),
     "wrong-typed unwrapOr default must report TS2322, got {diagnostics:?}"
   );
+
+  // The annotated form (`let mode: Option<String> = <extern>`)
+  // stamps the binding `Option<String>` (recorded intrinsic) but
+  // the initializer stays `Extern`: the call must still lower to
+  // `??`, not emit the bare `mode.unwrapOr` member (TS18048 on
+  // the shadow `string | undefined` binding plus TS2339).
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let mode: Option<String> = process.env['TOGI_MODE']\n\
+     \x20 let m = mode.unwrapOr('dev')\n\
+     \x20 m\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "annotated nullable extern unwrapOr must pass, got {diagnostics:?}"
+  );
+
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let mode: Option<String> = process.env['TOGI_MODE']\n\
+     \x20 mode.unwrapOr('dev')\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "annotated nullable extern unwrapOr (tail) must pass, got {diagnostics:?}"
+  );
+
+  // A genuine `Option` receiver keeps the intrinsic exclusion:
+  // no shadow interaction, no diagnostics.
+  let diagnostics = check(
+    "export fn f() -> String with Js {\n\
+     \x20 let x: Option<String> = Some('hi')\n\
+     \x20 x.unwrapOr('dev')\n\
+     }\n",
+  );
+  assert!(
+    diagnostics.is_empty(),
+    "genuine Option unwrapOr must pass, got {diagnostics:?}"
+  );
 }
 
 #[test]

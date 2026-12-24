@@ -396,13 +396,39 @@ impl ModuleChecker<'_> {
   /// outermost such expression; pipes into an extern call count).
   pub(super) fn is_interaction_root(&self, index: usize, id: ExprId) -> bool {
     let ctx = &self.contexts[index];
+    // A recorded `unwrapOr` intrinsic on a nullable extern
+    // receiver is still an extern interaction: its receiver's
+    // shadow type (`string | null`, `string | undefined`) has no
+    // `unwrapOr` method, so the call must be emitted whole for
+    // the `??` spelling (which also type-checks the default)
+    // instead of the bare callee member becoming a detached
+    // interaction. The receiver is nullable-extern when it is
+    // `Extern`-typed or a plain name bound to an extern
+    // initializer — the annotated form (`let mode:
+    // Option<String> = process.env[…]`) stamps the binding
+    // `Option<String>` while the initializer stays `Extern`. A
+    // genuine `Option` receiver (`Some(…)`, a parameter) is
+    // neither, and keeps the intrinsic exclusion.
+    let nullable_extern_unwrap_or = matches!(
+      ctx.body.exprs.get(id.index()).cloned(),
+      Some(Expr::Call { callee, args, .. })
+        if args.len() == 1
+          && !ctx.resolved.contains_key(&callee)
+          && matches!(
+            ctx.body.exprs.get(callee.index()).cloned(),
+            Some(Expr::Member { object, name }) if name == "unwrapOr"
+              && (self.externish(index, object)
+                || name_extern_init(self, index, object, id))
+          )
+    );
     if ctx.resolved.contains_key(&id)
       || ctx.types.method_calls.iter().any(|(call, _)| *call == id)
-      || ctx
-        .types
-        .intrinsic_calls
-        .iter()
-        .any(|(call, _)| *call == id)
+      || (!nullable_extern_unwrap_or
+        && ctx
+          .types
+          .intrinsic_calls
+          .iter()
+          .any(|(call, _)| *call == id))
     {
       return false;
     }

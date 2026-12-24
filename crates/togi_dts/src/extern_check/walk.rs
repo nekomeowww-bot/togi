@@ -448,7 +448,27 @@ impl ModuleChecker<'_> {
   ) {
     self.param_boundaries(index, callee, args, found);
     self.ctor_boundaries(index, call_id, callee, args, expected, found);
-    self.walk_expr(index, callee, spine_covered, found, depth + 1);
+    // The callee member of a recorded intrinsic call on a
+    // nullable-extern receiver is not a standalone extern
+    // interaction: emitted alone it spells `recv.unwrapOr`/
+    // `recv.isSome` against the receiver's shadow union, which
+    // has no such method. The call itself is the interaction
+    // (the `??`/null-test spelling). Other receivers keep the
+    // uncovered walk: the callee member is how compound-`if`
+    // detection finds refined-receiver intrinsics to spell.
+    let callee_covered = spine_covered
+      || (self.contexts[index]
+        .types
+        .intrinsic_calls
+        .iter()
+        .any(|(call, _)| *call == call_id)
+        && matches!(
+          self.contexts[index].body.exprs.get(callee.index()).cloned(),
+          Some(Expr::Member { object, .. })
+            if self.externish(index, object)
+              || name_extern_init(self, index, object, call_id)
+        ));
+    self.walk_expr(index, callee, callee_covered, found, depth + 1);
     // Expected types from the callee's own function type (methods,
     // builtins, closures with known signatures): the bare-name
     // togi-function case already ran through `param_boundaries`

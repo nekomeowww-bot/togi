@@ -83,3 +83,29 @@ fn extern_is_some_emits_loose_null_test_not_a_call() {
     "no literal predicate call may reach JavaScript:\n{code}"
   );
 }
+
+#[test]
+fn extern_unwrap_or_emits_null_test_not_a_call() {
+  // `unwrapOr` on an `Extern` receiver (`url.searchParams.get`
+  // returns `string | null` in JavaScript) is recorded as an
+  // intrinsic, so codegen emits the loose `== null` defaulting
+  // conditional instead of a literal `.unwrapOr(…)` member call,
+  // which JavaScript values do not have.
+  let source = "export fn f() -> String with Js {\n\
+    \x20 let url = new URL('http://example.com/?id=7')\n\
+    \x20 url.searchParams.get('id').unwrapOr('t0')\n\
+    }\n";
+  let (db, package, file) = module(source);
+  assert_clean(&db, package, file, source);
+  let code = togi_codegen::emit_js(&db, package, file)
+    .code
+    .expect("emission must produce code");
+  assert!(
+    code.contains("== null"),
+    "null-default conditional:\n{code}"
+  );
+  assert!(
+    !code.contains(".unwrapOr("),
+    "no literal unwrapOr call may reach JavaScript:\n{code}"
+  );
+}

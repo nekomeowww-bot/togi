@@ -97,7 +97,15 @@ impl Checker<'_> {
   /// `Extern` receiver takes as the G3 nullable-domain guards
   /// (`Option<Extern>`): recorded as intrinsics returning `Bool`,
   /// so codegen emits the loose `!= null`/`== null` test that is
-  /// correct for a JavaScript `null` (and an `undefined` absence).
+  /// correct for a JavaScript `null` (and an `undefined` absence);
+  /// and `unwrapOr`, which an `Extern` receiver (a nullable
+  /// JavaScript value such as `string | null`) also takes as the
+  /// `Option<Extern>` intrinsic returning `Extern`: JavaScript
+  /// has no `unwrapOr` method, so leaving it an ordinary member
+  /// call would emit a call to a method that does not exist at
+  /// runtime, while recording it emits the same loose null test
+  /// with the default on the absent branch. Other methods keep
+  /// the hole.
   /// An `Unknown` receiver is rejected instead
   /// (ADR-0004). A variable receiver binds to the table the
   /// method name (or an expected `Option`/`Result` result) calls
@@ -166,8 +174,11 @@ impl Checker<'_> {
           let _ = self.infer(arg.expr, None);
         }
         return Some(Type::extern_());
-      } else if matches!(pruned.data(), TypeData::Extern) && matches!(name, "isSome" | "isNone") {
-        // G3(c): the predicate guards on a nullable extern value.
+      } else if matches!(pruned.data(), TypeData::Extern)
+        && matches!(name, "isSome" | "isNone" | "unwrapOr")
+      {
+        // G3(c): the predicate guards on a nullable extern value;
+        // `unwrapOr` defaults it (see the doc comment).
         (false, Type::extern_(), None)
       } else if matches!(pruned.data(), TypeData::Extern)
         || name == "map" && !matches!(pruned.data(), TypeData::Var(_))
