@@ -5,7 +5,7 @@
 
 use std::{fs, path::PathBuf};
 
-use togi_syntax::{AstNode, FileKind, TextRange, TogiSyntaxKind, parse};
+use togi_syntax::{AstNode, FileKind, SyntaxDiagnostic, TextRange, TogiSyntaxKind, parse};
 
 /// Fixtures whose diagnostics carry machine-applicable fixes.
 const FIXABLE: &[&str] = &[
@@ -25,6 +25,8 @@ const FIXABLE: &[&str] = &[
   "habit_struct_literal_header.tg",
   "habit_attribute_equals.tg",
   "habit_async_fn.tg",
+  "habit_async_arrow.tg",
+  "habit_new_dotted_turbofish.tg",
   "habit_await_prefix.tg",
   "habit_try_prefix.tg",
   "habit_return_type_colon.tg",
@@ -352,6 +354,91 @@ fn tagged_template_is_a_habit_not_a_line_break_error() {
       .any(|d| d.code() == "togi/habit-string-quote"),
     "plain backtick string keeps habit-string-quote: {:?}",
     parsed.diagnostics()
+  );
+}
+
+/// An async arrow (`async () => …`, bare or IIFE-shaped) is the one
+/// `togi/habit-async` diagnostic, with no syntax cascade from the `=>`;
+/// a call to (or a closure parameter named) `async` stays clean.
+#[test]
+fn async_arrow_is_a_habit_not_a_cascade() {
+  for source in [
+    "export fn f() -> Int {\n  (async () => {\n    1\n  })()\n}\n",
+    "let f = async () => 1\n",
+    "let f = async (x) => x + 1\n",
+    "let f = async x => x + 1\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    let codes: Vec<&str> = parsed
+      .diagnostics()
+      .iter()
+      .map(SyntaxDiagnostic::code)
+      .collect();
+    assert_eq!(
+      codes,
+      vec!["togi/habit-async"],
+      "{source}: {:?}",
+      parsed.diagnostics()
+    );
+    let rendered: String = parsed
+      .diagnostics()
+      .iter()
+      .map(|diagnostic| diagnostic.render("t", source))
+      .collect();
+    assert!(
+      rendered.contains("with Async") && rendered.contains(".await"),
+      "{source}: {rendered}"
+    );
+  }
+  for source in ["let g = async()\n", "let h = async => 1\n"] {
+    let parsed = parse(source, FileKind::Tg);
+    assert!(
+      !parsed.has_errors(),
+      "{source}: {:?}",
+      parsed
+        .diagnostics()
+        .iter()
+        .map(|d| d.message().to_owned())
+        .collect::<Vec<_>>()
+    );
+  }
+}
+
+/// After `new` there is no comparison reading, so a dotted type name
+/// in the type arguments of a constructor callee is a missing
+/// turbofish; the same shape in a plain comparison stays a comparison.
+#[test]
+fn new_with_dotted_type_arguments_is_a_turbofish_habit() {
+  for source in [
+    "export fn f() -> String with Async + Js {\n  return new Promise<http.Server>((resolve) => {\n    resolve('x')\n  }).await\n}\n",
+    "let p = new Promise<String>((resolve) => resolve('x'))\n",
+    "let m = new THREE.Mesh<String>()\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    let codes: Vec<&str> = parsed
+      .diagnostics()
+      .iter()
+      .map(SyntaxDiagnostic::code)
+      .collect();
+    assert_eq!(
+      codes,
+      vec!["togi/habit-turbofish"],
+      "{source}: {:?}",
+      parsed.diagnostics()
+    );
+  }
+  let parsed = parse(
+    "fn g(a: Int, b: Int, c: Int, d: Int) -> Bool = a < b.c > (d)\n",
+    FileKind::Tg,
+  );
+  assert!(
+    !parsed.has_errors(),
+    "comparison shape must stay clean: {:?}",
+    parsed
+      .diagnostics()
+      .iter()
+      .map(|d| d.message().to_owned())
+      .collect::<Vec<_>>()
   );
 }
 

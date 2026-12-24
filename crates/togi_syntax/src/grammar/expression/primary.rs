@@ -18,8 +18,10 @@ use super::{
   call::parse_pipe_closure,
   closure::{
     arrow_parameters_ahead,
+    async_arrow_ahead,
     parse_arrow_closure_ident,
     parse_arrow_closure_parameters,
+    parse_async_arrow_closure,
     parse_fn_closure,
     parse_foreign_expression,
     parse_prefix_habit,
@@ -38,7 +40,7 @@ use super::{
   },
   diagnose_foreign_string_literal,
   match_expr::{parse_handle_expression, parse_match_expression},
-  operators::{parse_binary, turbofish_ahead},
+  operators::{parse_binary, turbofish_ahead, turbofish_ahead_allowing_dotted},
   parse_expression,
   postfix::{diagnose_missing_turbofish, parse_member_name, parse_turbofish},
   record::parse_record,
@@ -78,6 +80,14 @@ pub(super) fn parse_primary(
       parse_switch_habit(p, TOGI_BOGUS_EXPRESSION),
     IDENT if p.cur_text() == "typeof" => parse_typeof_habit(p),
     IDENT if p.cur_text() == "null" => parse_null_habit(p),
+    // `async () => …` / `async x => …`: the JavaScript async-arrow
+    // habit, kept in a bogus expression under `togi/habit-async` (see
+    // `parse_async_arrow_closure`). It precedes the bare-ident arrow
+    // and the path reading below, both of which would cascade on the
+    // `=>`; a match guard keeps its own `=>` (see the guard note on
+    // the bare-ident arrow below).
+    IDENT if !in_match_guard && p.cur_text() == "async" && async_arrow_ahead(p) =>
+      parse_async_arrow_closure(p),
     T![/] => parse_regex_habit(p),
     // A bare-ident arrow (`x => …`) is a closure everywhere a primary
     // may start — a binary operand included (`1 |> a => …`, whose right
@@ -90,7 +100,7 @@ pub(super) fn parse_primary(
     IDENT if !in_match_guard && p.lookahead(1) == T![=>] => parse_arrow_closure_ident(p),
     T![mut] if !in_match_guard && p.lookahead(1) == IDENT && p.lookahead(2) == T![=>] =>
       parse_arrow_closure_ident(p),
-    IDENT | T![self] => parse_path(p),
+    IDENT | T![self] => parse_path(p, false),
     T!['('] if arrow_parameters_ahead(p) => parse_arrow_closure_parameters(p),
     T!['('] => parse_parenthesized_or_tuple(p),
     T![await] => parse_prefix_habit(p, "await", ".await"),
@@ -158,13 +168,23 @@ pub(in crate::grammar) fn literal(p: &mut TogiParser, kind: TogiSyntaxKind) -> C
   p.bump_any();
   m.complete(p, kind)
 }
-/// `name`, `Type::item`, `self`, with an optional turbofish.
-pub(super) fn parse_path(p: &mut TogiParser) -> CompletedMarker {
+/// `name`, `Type::item`, `self`, with an optional turbofish. After
+/// `new` (`allow_dotted_turbofish`) there is no comparison reading of
+/// the `<`, so a dotted type name inside the type arguments
+/// (`new Promise<http.Server>(…)`) still counts as a missing-turbofish
+/// habit; everywhere else the comparison-safe scan applies.
+pub(super) fn parse_path(p: &mut TogiParser, allow_dotted_turbofish: bool) -> CompletedMarker {
   let m = p.start();
   parse_path_segment_list(p);
   if p.at(T![::]) {
     parse_turbofish(p);
-  } else if p.at(T![<]) && turbofish_ahead(p) {
+  } else if p.at(T![<])
+    && if allow_dotted_turbofish {
+      turbofish_ahead_allowing_dotted(p)
+    } else {
+      turbofish_ahead(p)
+    }
+  {
     diagnose_missing_turbofish(p);
   }
   m.complete(p, TOGI_PATH_EXPRESSION)

@@ -195,6 +195,72 @@ pub(super) fn parse_prefix_habit(p: &mut TogiParser, word: &str, suffix: &str) -
   });
   completed
 }
+/// Whether `async` at the cursor starts an async arrow closure:
+/// `async (…) => …`, `async x => …` or `async mut x => …`. A call to a
+/// value named `async` (`async()` / `async(1)`) has no `=>` after its
+/// parameter-shaped head, and a bare-ident closure over a parameter
+/// named `async` (`async => …`) is the plain arrow form, so neither
+/// fires.
+pub(super) fn async_arrow_ahead(p: &mut TogiParser) -> bool {
+  if p.lookahead(1) == T!['('] {
+    let mut depth = 0_i32;
+    for index in 1 .. 512 {
+      match p.lookahead(index) {
+        T!['('] | T!['['] | T!['{'] => depth += 1,
+        T![')'] | T![']'] | T!['}'] => {
+          depth -= 1;
+          if depth == 0 {
+            return p.lookahead(index + 1) == T![=>];
+          }
+          if depth < 0 {
+            return false;
+          }
+        },
+        EOF => return false,
+        _ => {},
+      }
+    }
+    return false;
+  }
+  (p.lookahead(1) == IDENT && p.lookahead(2) == T![=>])
+    || (p.lookahead(1) == T![mut] && p.lookahead(2) == IDENT && p.lookahead(3) == T![=>])
+}
+/// `async () => …` / `async x => …`: the JavaScript async-arrow habit.
+/// The closure parses normally (parameters, `=>`, body, as for a plain
+/// arrow) inside a bogus expression under the one `togi/habit-async`
+/// diagnostic, whose fix drops `async`; without this the head reads as
+/// a call to a path named `async` and the `=>` cascades as a syntax
+/// error. The caller has checked [`async_arrow_ahead`].
+pub(super) fn parse_async_arrow_closure(p: &mut TogiParser) -> CompletedMarker {
+  let m = p.start();
+  let range = p.cur_range();
+  p.bump(IDENT);
+  if p.at(T!['(']) {
+    parse_parameters(p);
+  } else {
+    let _ = parse_parameter(p);
+  }
+  let arrow_range = p.cur_range();
+  p.expect(T![=>]);
+  parse_arm_body(p, arrow_range);
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  p.error(
+    p.err_builder("`async` is not togi syntax", range)
+      .with_hint(
+        "a closure is async when it awaits: drop `async`, declare the effect \
+         where needed (`fn name() with Async { … }`), and use `.await` inside",
+      ),
+  );
+  p.add_fix(range, Fix {
+    safety: FixSafety::Exact,
+    message: "drop `async`".to_owned(),
+    edits: vec![TextEdit {
+      range,
+      replacement: String::new(),
+    }],
+  });
+  completed
+}
 /// Whether the `(…)` at the cursor is an arrow closure's parameter list:
 /// the token after its matching `)` is `=>`. Otherwise the parentheses
 /// are a parenthesized expression or a tuple. Bracket kinds nest, so a

@@ -1,0 +1,120 @@
+---
+source: crates/togi_syntax/tests/spec.rs
+description: "export fn f() -> String with Async + Js {\n  return new Promise<http.Server>((resolve) => {\n    resolve('x')\n  }).await\n}\n"
+input_file: crates/togi_syntax/tests/fixtures/err/habit_new_dotted_turbofish.tg
+---
+0: TOGI_MODULE@0..121
+  0: (empty)
+  1: TOGI_ITEM_LIST@0..120
+    0: TOGI_FN_DECLARATION@0..120
+      0: (empty)
+      1: EXPORT_KW@0..7 "export" [] [Whitespace(" ")]
+      2: FN_KW@7..10 "fn" [] [Whitespace(" ")]
+      3: (empty)
+      4: TOGI_NAME@10..11
+        0: IDENT@10..11 "f" [] []
+      5: (empty)
+      6: TOGI_PARAMETERS@11..14
+        0: L_PAREN@11..12 "(" [] []
+        1: TOGI_PARAMETER_LIST@12..12
+        2: R_PAREN@12..14 ")" [] [Whitespace(" ")]
+      7: TOGI_RETURN_TYPE@14..24
+        0: THIN_ARROW@14..17 "->" [] [Whitespace(" ")]
+        1: TOGI_REFERENCE_TYPE@17..24
+          0: TOGI_TYPE_NAME_LIST@17..24
+            0: TOGI_NAME@17..24
+              0: IDENT@17..24 "String" [] [Whitespace(" ")]
+          1: (empty)
+      8: TOGI_EFFECT_ROW@24..40
+        0: WITH_KW@24..29 "with" [] [Whitespace(" ")]
+        1: TOGI_EFFECT_SUM@29..40
+          0: TOGI_EFFECT@29..35
+            0: TOGI_NAME@29..35
+              0: IDENT@29..35 "Async" [] [Whitespace(" ")]
+            1: (empty)
+          1: PLUS@35..37 "+" [] [Whitespace(" ")]
+          2: TOGI_EFFECT@37..40
+            0: TOGI_NAME@37..40
+              0: IDENT@37..40 "Js" [] [Whitespace(" ")]
+            1: (empty)
+      9: TOGI_BLOCK_EXPRESSION@40..120
+        0: L_CURLY@40..41 "{" [] []
+        1: TOGI_STATEMENT_LIST@41..118
+          0: TOGI_RETURN_STATEMENT@41..118
+            0: RETURN_KW@41..51 "return" [Newline("\n"), Whitespace("  ")] [Whitespace(" ")]
+            1: TOGI_AWAIT_EXPRESSION@51..118
+              0: TOGI_NEW_EXPRESSION@51..112
+                0: NEW_KW@51..55 "new" [] [Whitespace(" ")]
+                1: TOGI_BOGUS_EXPRESSION@55..75
+                  0: TOGI_PATH_SEGMENT_LIST@55..62
+                    0: TOGI_NAME@55..62
+                      0: IDENT@55..62 "Promise" [] []
+                  1: TOGI_TYPE_ARGUMENTS@62..75
+                    0: L_ANGLE@62..63 "<" [] []
+                    1: TOGI_TYPE_ARGUMENT_LIST@63..74
+                      0: TOGI_REFERENCE_TYPE@63..74
+                        0: TOGI_TYPE_NAME_LIST@63..74
+                          0: TOGI_NAME@63..67
+                            0: IDENT@63..67 "http" [] []
+                          1: DOT@67..68 "." [] []
+                          2: TOGI_NAME@68..74
+                            0: IDENT@68..74 "Server" [] []
+                        1: (empty)
+                    2: R_ANGLE@74..75 ">" [] []
+                2: TOGI_CALL_ARGUMENTS@75..112
+                  0: (empty)
+                  1: L_PAREN@75..76 "(" [] []
+                  2: TOGI_ARGUMENT_LIST@76..111
+                    0: TOGI_CLOSURE_EXPRESSION@76..111
+                      0: TOGI_PARAMETERS@76..86
+                        0: L_PAREN@76..77 "(" [] []
+                        1: TOGI_PARAMETER_LIST@77..84
+                          0: TOGI_PARAMETER@77..84
+                            0: TOGI_IDENTIFIER_PATTERN@77..84
+                              0: (empty)
+                              1: TOGI_NAME@77..84
+                                0: IDENT@77..84 "resolve" [] []
+                            1: (empty)
+                        2: R_PAREN@84..86 ")" [] [Whitespace(" ")]
+                      1: FAT_ARROW@86..89 "=>" [] [Whitespace(" ")]
+                      2: TOGI_BLOCK_EXPRESSION@89..111
+                        0: L_CURLY@89..90 "{" [] []
+                        1: TOGI_STATEMENT_LIST@90..107
+                          0: TOGI_EXPRESSION_STATEMENT@90..107
+                            0: TOGI_CALL_EXPRESSION@90..107
+                              0: TOGI_PATH_EXPRESSION@90..102
+                                0: TOGI_PATH_SEGMENT_LIST@90..102
+                                  0: TOGI_NAME@90..102
+                                    0: IDENT@90..102 "resolve" [Newline("\n"), Whitespace("    ")] []
+                                1: (empty)
+                              1: TOGI_CALL_ARGUMENTS@102..107
+                                0: (empty)
+                                1: L_PAREN@102..103 "(" [] []
+                                2: TOGI_ARGUMENT_LIST@103..106
+                                  0: TOGI_STRING_LITERAL_EXPRESSION@103..106
+                                    0: TOGI_STRING_LITERAL@103..106 "'x'" [] []
+                                3: (empty)
+                                4: R_PAREN@106..107 ")" [] []
+                        2: R_CURLY@107..111 "}" [Newline("\n"), Whitespace("  ")] []
+                  3: (empty)
+                  4: R_PAREN@111..112 ")" [] []
+              1: DOT@112..113 "." [] []
+              2: AWAIT_KW@113..118 "await" [] []
+        2: R_CURLY@118..120 "}" [Newline("\n")] []
+  2: EOF@120..121 "" [Newline("\n")] []
+
+## Diagnostics
+
+togi/habit-turbofish
+
+  × expected `::` before the type arguments
+   ╭─[habit_new_dotted_turbofish.tg:2:21]
+ 1 │ export fn f() -> String with Async + Js {
+ 2 │   return new Promise<http.Server>((resolve) => {
+   ·                     ─
+ 3 │     resolve('x')
+   ╰────
+  help: explicit type arguments use turbofish syntax: `id::<Int>(3)`
+        fix: insert `::` for turbofish syntax
+fix: insert `::` for turbofish syntax
+  62..62: "" -> "::"

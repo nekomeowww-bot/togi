@@ -386,6 +386,18 @@ pub(super) fn ternary_ahead(p: &mut TogiParser) -> bool {
 /// without the `::` at that level is then read as comparisons too —
 /// a missed habit hint, never a rejected valid program.)
 pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
+  turbofish_ahead_inner(p, false)
+}
+
+/// [`turbofish_ahead`] for a context with no comparison reading — after
+/// `new`, where the callee path is followed by the constructor
+/// arguments: a `.` at bracket depth zero (`Promise<http.Server>(…)`)
+/// belongs to a dotted type name inside the type arguments, so it does
+/// not end the run. Every other expression operator still does.
+pub(super) fn turbofish_ahead_allowing_dotted(p: &mut TogiParser) -> bool {
+  turbofish_ahead_inner(p, true)
+}
+fn turbofish_ahead_inner(p: &mut TogiParser, allow_dotted: bool) -> bool {
   let mut depth = 0_i32;
   let mut bracket = 0_i32;
   for index in 0 .. 64 {
@@ -404,6 +416,7 @@ pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
         }
         bracket -= 1;
       },
+      T![.] if bracket == 0 && !allow_dotted => return false,
       EOF => return false,
       T![&&]
       | T![||]
@@ -424,7 +437,6 @@ pub(super) fn turbofish_ahead(p: &mut TogiParser) -> bool {
       | T![|>]
       | T![..]
       | T![..=]
-      | T![.]
       | T![?]
       | T![;]
       | T![let]

@@ -13,8 +13,8 @@ use super::parse_expression;
 use super::{
   super::{parse_block, pattern::parse_pattern},
   call::parse_call_arguments,
-  operators::parse_unary,
-  postfix::parse_member_name,
+  operators::{parse_unary, turbofish_ahead_allowing_dotted},
+  postfix::{diagnose_missing_turbofish, parse_member_name, parse_turbofish},
   primary::parse_path,
 };
 use crate::diagnostics::{Fix, FixSafety, TextEdit};
@@ -30,11 +30,19 @@ pub(super) fn parse_new(p: &mut TogiParser) -> CompletedMarker {
   let m = p.start();
   p.bump(T![new]);
   if p.at(IDENT) {
-    let mut callee = parse_path(p);
+    // After `new` there is no comparison reading of a `<` after the
+    // callee, so a missing-turbofish scan may cross the `.` of a dotted
+    // type name (`new Promise<http.Server>(…)`) — see `parse_path`.
+    let mut callee = parse_path(p, true);
     while p.at(T![.]) {
       let member = callee.precede(p);
       p.bump(T![.]);
       parse_member_name(p);
+      if p.at(T![::]) && p.lookahead(1) == T![<] {
+        parse_turbofish(p);
+      } else if p.at(T![<]) && turbofish_ahead_allowing_dotted(p) {
+        diagnose_missing_turbofish(p);
+      }
       callee = member.complete(p, TOGI_MEMBER_EXPRESSION);
     }
   } else {
