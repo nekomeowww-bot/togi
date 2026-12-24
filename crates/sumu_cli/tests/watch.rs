@@ -79,3 +79,38 @@ fn build_watch_rebuilds_on_change_and_exits_after_max_cycles() {
   );
   assert!(!js.contains("v1"), "stale output must be gone:\n{js}");
 }
+
+#[test]
+fn build_watch_rebuilds_on_second_inplace_overwrite() {
+  let dir = root("watch-twice");
+  write(&dir, "src/main.tg", "console.log('v1')\n");
+  let source = dir.join("src/main.tg");
+  let writer = std::thread::spawn(move || {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    fs::write(&source, "console.log('v2')\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    fs::write(&source, "console.log('v3')\n").unwrap();
+  });
+  let output = Command::new(bin())
+    .arg("build")
+    .arg(&dir)
+    .arg("--watch")
+    .arg("--max-cycles")
+    .arg("30")
+    .output()
+    .unwrap();
+  writer.join().unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+  assert_eq!(
+    output.status.code(),
+    Some(0),
+    "watch with --max-cycles must exit cleanly: {stdout}\n{stderr}"
+  );
+  let js = fs::read_to_string(dir.join("dist/main.js")).unwrap();
+  assert!(
+    js.contains("v3"),
+    "dist must hold the second in-place overwrite:\n{js}\n{stdout}\n{stderr}"
+  );
+  assert!(!js.contains("v1"), "stale output must be gone:\n{js}");
+}
