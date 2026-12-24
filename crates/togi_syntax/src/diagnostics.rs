@@ -603,6 +603,10 @@ pub const HABIT_CODES: &[(&str, &str)] = &[
     "togi/habit-string-quote",
   ),
   (
+    "tagged template strings are not togi syntax",
+    "togi/habit-tagged-template",
+  ),
+  (
     "double-quoted strings are not togi syntax",
     "togi/habit-string-quote",
   ),

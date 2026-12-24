@@ -201,13 +201,26 @@ pub(super) fn diagnose_template_interpolation(
 }
 
 pub(in crate::grammar) fn parse_template(p: &mut TogiParser) -> CompletedMarker {
+  parse_template_inner(p, false)
+}
+
+/// A backtick template directly after a tag (a name followed by a
+/// backtick template): it parses into the same template node, but the
+/// plain backtick-string diagnostic is
+/// suppressed — the caller reports the whole tag-plus-template span as
+/// `togi/habit-tagged-template` instead.
+pub(in crate::grammar) fn parse_tagged_template(p: &mut TogiParser) -> CompletedMarker {
+  parse_template_inner(p, true)
+}
+
+fn parse_template_inner(p: &mut TogiParser, tagged: bool) -> CompletedMarker {
   let m = p.start();
   let head_text = p.cur_text().to_owned();
   let head_range = p.cur_range();
   let multiline = p.cur() == TOGI_MULTILINE_STRING_HEAD;
   let backtick = head_text.starts_with('`');
   let mut edits: Vec<TextEdit> = Vec::new();
-  if backtick {
+  if backtick && !tagged {
     backtick_head_edits(&head_text, head_range, &mut edits);
   }
   // `'${x}'` is the JS habit: the `$` is literal text here, and only the
@@ -254,7 +267,9 @@ pub(in crate::grammar) fn parse_template(p: &mut TogiParser) -> CompletedMarker 
     match p.cur() {
       TOGI_STRING_MIDDLE | TOGI_MULTILINE_STRING_MIDDLE => {
         if backtick {
-          collect_backtick_chunk_edits(p, &mut edits, true);
+          if !tagged {
+            collect_backtick_chunk_edits(p, &mut edits, true);
+          }
         } else {
           let text = p.cur_text().to_owned();
           let range = p.cur_range();
@@ -268,7 +283,7 @@ pub(in crate::grammar) fn parse_template(p: &mut TogiParser) -> CompletedMarker 
         completed_elements += 1;
       },
       TOGI_STRING_TAIL | TOGI_MULTILINE_STRING_TAIL => {
-        if backtick {
+        if backtick && !tagged {
           collect_backtick_chunk_edits(p, &mut edits, false);
         }
         p.bump_any();
@@ -289,7 +304,7 @@ pub(in crate::grammar) fn parse_template(p: &mut TogiParser) -> CompletedMarker 
   }
   elements.complete(p, TOGI_TEMPLATE_ELEMENT_LIST);
   let completed = m.complete(p, TOGI_TEMPLATE_EXPRESSION);
-  if backtick {
+  if backtick && !tagged {
     let range = completed.range(p);
     p.error(
       p.err_builder("backtick template strings are not togi syntax", range)

@@ -13,6 +13,7 @@ use super::{
     path_last_segment_uppercase,
   },
   operators::{parse_question_habit, turbofish_ahead},
+  template::parse_tagged_template,
 };
 #[allow(
   clippy::enum_glob_use,
@@ -41,6 +42,16 @@ pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> Co
       && at_brace_constructor(p, left.range(p))
     {
       left = parse_brace_constructor(p, left);
+      continue;
+    }
+    // A tagged template (`css\`…\``, `ns.css\`…\``) is a JavaScript
+    // habit, not a call: keep the tag and template under one bogus
+    // node so the whole span carries the dedicated habit diagnostic
+    // instead of a generic line-break error at the template.
+    if matches!(left.kind(p), TOGI_PATH_EXPRESSION | TOGI_MEMBER_EXPRESSION)
+      && at_backtick_template(p)
+    {
+      left = parse_tagged_template_expression(p, left);
       continue;
     }
     left = match p.cur() {
@@ -125,6 +136,46 @@ pub(super) fn parse_postfix(p: &mut TogiParser, mut left: CompletedMarker) -> Co
       _ => return left,
     };
   }
+}
+
+/// Whether the cursor starts a backtick string or template (a plain
+/// backtick literal, or a backtick template head).
+fn at_backtick_template(p: &mut TogiParser) -> bool {
+  matches!(
+    p.cur(),
+    TOGI_STRING_LITERAL | TOGI_STRING_HEAD | TOGI_MULTILINE_STRING_HEAD
+  ) && p.cur_text().starts_with('`')
+}
+
+/// A tag followed by a backtick template: the tag and its template
+/// under one bogus node, diagnosed
+/// once over the whole span (`togi/habit-tagged-template`). No fix: the
+/// argument a call form would take (the template text and its
+/// interpolations as separate values) is not a mechanical rewrite.
+fn parse_tagged_template_expression(p: &mut TogiParser, left: CompletedMarker) -> CompletedMarker {
+  let tag_range = left.range(p);
+  let source = p.source().text();
+  let tag = source
+    .get(usize::from(tag_range.start()) .. usize::from(tag_range.end()))
+    .unwrap_or_default()
+    .trim()
+    .to_owned();
+  let m = left.precede(p);
+  if matches!(p.cur(), TOGI_STRING_HEAD | TOGI_MULTILINE_STRING_HEAD) {
+    parse_tagged_template(p);
+  } else {
+    p.bump_any();
+  }
+  let completed = m.complete(p, TOGI_BOGUS_EXPRESSION);
+  let range = completed.range(p);
+  p.error(
+    p.err_builder("tagged template strings are not togi syntax", range)
+      .with_hint(format!(
+        "a tagged template is a call in togi: write `{tag}({{ … }})`, \
+         with the template's text and interpolations as the argument"
+      )),
+  );
+  completed
 }
 
 /// The `togi/habit-as-cast` diagnostic for an `as` cast outside

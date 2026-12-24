@@ -358,6 +358,14 @@ A habit diagnostic: syntax borrowed from another language that togi deliberately
 
 Example message: `switch` is not togi syntax
 
+<a id="togi-habit-tagged-template"></a>
+
+### `togi/habit-tagged-template`
+
+A habit diagnostic: syntax borrowed from another language that togi deliberately rejects, with a hint naming the togi form.
+
+Example message: tagged template strings are not togi syntax
+
 <a id="togi-habit-template-brace"></a>
 
 ### `togi/habit-template-brace`

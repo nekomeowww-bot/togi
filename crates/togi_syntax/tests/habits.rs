@@ -298,6 +298,63 @@ fn comparisons_before_parenthesized_operand_are_not_turbofish() {
   );
 }
 
+/// #14: a tagged template (a tag followed by a backtick string) gets
+/// the dedicated habit
+/// diagnostic, not the generic line-break error; plain togi strings and
+/// plain backtick strings keep their existing behavior.
+#[test]
+fn tagged_template_is_a_habit_not_a_line_break_error() {
+  for source in [
+    "let s = css`color:red;`\n",
+    "let s = css`color:${c};`\n",
+    "let s = ns.css`color:red;`\n",
+    "fn f() = css`color:red;`\n",
+  ] {
+    let parsed = parse(source, FileKind::Tg);
+    let rendered: String = parsed
+      .diagnostics()
+      .iter()
+      .map(|diagnostic| diagnostic.render("t", source))
+      .collect();
+    assert!(
+      parsed
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code() == "togi/habit-tagged-template"),
+      "{source}: {rendered}"
+    );
+    assert!(
+      !rendered.contains("expected a line break after the statement"),
+      "{source}: {rendered}"
+    );
+    assert!(
+      rendered.contains("css({") || rendered.contains("ns.css({"),
+      "{source}: {rendered}"
+    );
+  }
+  // Plain togi templates still parse clean, and a plain backtick string
+  // still gets the string-quote habit.
+  let parsed = parse("let s = 'color: {c}'\n", FileKind::Tg);
+  assert!(
+    !parsed.has_errors(),
+    "plain togi template must stay clean: {:?}",
+    parsed
+      .diagnostics()
+      .iter()
+      .map(|d| d.message().to_owned())
+      .collect::<Vec<_>>()
+  );
+  let parsed = parse("let s = `color:red;`\n", FileKind::Tg);
+  assert!(
+    parsed
+      .diagnostics()
+      .iter()
+      .any(|d| d.code() == "togi/habit-string-quote"),
+    "plain backtick string keeps habit-string-quote: {:?}",
+    parsed.diagnostics()
+  );
+}
+
 #[test]
 fn unfixable_habits_carry_no_fix() {
   for name in UNFIXABLE {
